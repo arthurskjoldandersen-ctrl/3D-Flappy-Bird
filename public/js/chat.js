@@ -535,6 +535,16 @@ class ChatManager {
 
   onRoundEnd() {
     this.chatWasOpenBeforeRound = false;
+    // Apply any live user sync deferred during flight so active gameplay stays stutter-free
+    if (this._deferredUserSync && this.game && typeof this.game.applyLiveUserSync === 'function') {
+      const pendingSync = this._deferredUserSync;
+      this._deferredUserSync = null;
+      try { this.game.applyLiveUserSync(pendingSync); } catch (_) {}
+    }
+    if (this._deferredGiveawayRender) {
+      this._deferredGiveawayRender = false;
+      try { this.renderActiveGiveaways(); } catch (_) {}
+    }
     // Surface any Global Broadcast or Coin Giveaway popup that arrived while the player was mid-run
     setTimeout(() => {
       this.flushPendingGlobalBroadcasts();
@@ -734,9 +744,18 @@ class ChatManager {
 
   startPolling() {
     if (this.pollTimer) clearInterval(this.pollTimer);
+    this._flightPollSkipCount = 0;
     this.fetchMessages();
     this.pollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      // Throttle background polling during active flight (7.5s instead of 2.5s) to prevent main-thread micro-stutters
+      if (this.isPlayerInActiveRun()) {
+        this._flightPollSkipCount = (this._flightPollSkipCount || 0) + 1;
+        if (this._flightPollSkipCount < 3) return;
+        this._flightPollSkipCount = 0;
+      } else {
+        this._flightPollSkipCount = 0;
+      }
       this.fetchMessages();
     }, 2500);
   }
@@ -758,17 +777,29 @@ class ChatManager {
       if (!res.ok) return;
 
       const data = await res.json();
+      const inFlight = this.isPlayerInActiveRun();
 
-      // Instant live sync of skin changes and unlocked cosmetics from database panel
+      // Defer cosmetic/UI userSync mutations until run end during active flight (unless banned)
       if (data && data.userSync && this.game && typeof this.game.applyLiveUserSync === 'function') {
-        this.game.applyLiveUserSync(data.userSync);
+        if (inFlight && !data.userSync.banned) {
+          this._deferredUserSync = data.userSync;
+        } else {
+          this._deferredUserSync = null;
+          this.game.applyLiveUserSync(data.userSync);
+        }
       }
-      this.updateAdminToolsVisibility();
+      if (!inFlight) {
+        this.updateAdminToolsVisibility();
+      }
 
       // Sync active coin giveaways & top-of-screen global broadcasts
       if (Array.isArray(data.activeGiveaways)) {
         this.activeGiveaways = data.activeGiveaways;
-        this.renderActiveGiveaways();
+        if (inFlight && !this.isOpen) {
+          this._deferredGiveawayRender = true;
+        } else {
+          this.renderActiveGiveaways();
+        }
         this.refreshActiveBroadcastGiveawayState();
       }
       if (Array.isArray(data.announcements) && data.announcements.length > 0) {
@@ -1350,7 +1381,7 @@ class ChatManager {
       let expiredNow = false;
 
       if (this.activeGiveaways.length > 0) {
-        if (this.chatGiveawayPinEl) {
+        if (this.chatGiveawayPinEl && (!this.isPlayerInActiveRun() || this.isOpen)) {
           this.chatGiveawayPinEl.querySelectorAll('.chat-giveaway-timer').forEach((el) => {
             const endsAt = Number(el.getAttribute('data-ends-at')) || 0;
             const rem = Math.max(0, endsAt - now);

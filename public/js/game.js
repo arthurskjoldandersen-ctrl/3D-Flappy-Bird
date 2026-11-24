@@ -618,7 +618,8 @@
           document.querySelectorAll('.duel-ranked-mode-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
               e.stopPropagation();
-              const mode = btn.getAttribute('data-duel-ranked-mode') === 'points' ? 'points' : 'elo';
+              const rawMode = btn.getAttribute('data-duel-ranked-mode');
+              const mode = rawMode === 'points' ? 'points' : (rawMode === 'elo_2v2' ? 'elo_2v2' : 'elo');
               this.currentDuelRankedMode = mode;
               document.querySelectorAll('.duel-ranked-mode-btn').forEach(b => {
                 const isSel = b.getAttribute('data-duel-ranked-mode') === mode;
@@ -636,12 +637,41 @@
           if (qmBtn) {
             qmBtn.addEventListener('click', (e) => {
               e.stopPropagation();
-              this.handleDuelQuickMatch();
+              this.handleDuelQuickMatch('1v1');
             });
           }
 
+          this.duelCreateFormat = '1v1';
           this.duelCreateIsFriendly = false;
           this._pendingPasswordLobbyId = null;
+
+          const setCreateFormat = (fmt) => {
+            this.duelCreateFormat = fmt === '2v2' ? '2v2' : '1v1';
+            const btn1v1 = document.getElementById('btn-duel-format-1v1');
+            const btn2v2 = document.getElementById('btn-duel-format-2v2');
+            const submitBtn = document.getElementById('btn-duel-create-submit');
+            if (btn1v1) btn1v1.classList.toggle('active', this.duelCreateFormat === '1v1');
+            if (btn2v2) btn2v2.classList.toggle('active', this.duelCreateFormat === '2v2');
+            if (submitBtn) {
+              submitBtn.textContent = this.duelCreateFormat === '2v2' ? '👥 Create 2v2 Lobby' : '⚔️ Create 1v1 Lobby';
+            }
+          };
+
+          const fmt1v1Btn = document.getElementById('btn-duel-format-1v1');
+          if (fmt1v1Btn) {
+            fmt1v1Btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              setCreateFormat('1v1');
+            });
+          }
+
+          const fmt2v2Btn = document.getElementById('btn-duel-format-2v2');
+          if (fmt2v2Btn) {
+            fmt2v2Btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              setCreateFormat('2v2');
+            });
+          }
 
           const setCreateMode = (isFriendly) => {
             this.duelCreateIsFriendly = Boolean(isFriendly);
@@ -740,6 +770,14 @@
             });
           }
 
+          const switchTeamBtn = document.getElementById('btn-duel-switch-team');
+          if (switchTeamBtn) {
+            switchTeamBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.handleDuelSwitchTeam();
+            });
+          }
+
           const finishBackBtn = document.getElementById('btn-duel-finish-back');
           if (finishBackBtn) {
             finishBackBtn.addEventListener('click', (e) => {
@@ -760,7 +798,15 @@
           if (callBotInstantBtn) {
             callBotInstantBtn.addEventListener('click', (e) => {
               e.stopPropagation();
-              this.handleDuelCallBot('join_or_start', '');
+              this.handleDuelCallBot('join_or_start', '', '1v1');
+            });
+          }
+
+          const callBot2v2Btn = document.getElementById('btn-duel-call-bot-2v2');
+          if (callBot2v2Btn) {
+            callBot2v2Btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.handleDuelCallBot('join_or_start', '', '2v2');
             });
           }
 
@@ -768,7 +814,7 @@
           if (spawnBotLobbyBtn) {
             spawnBotLobbyBtn.addEventListener('click', (e) => {
               e.stopPropagation();
-              this.handleDuelCallBot('bot_lobby', '');
+              this.handleDuelCallBot('bot_lobby', '', '1v1');
             });
           }
 
@@ -776,7 +822,8 @@
           if (callBotWaitBtn) {
             callBotWaitBtn.addEventListener('click', (e) => {
               e.stopPropagation();
-              this.handleDuelCallBot('join_or_start', this.activeDuelLobbyId || '');
+              const fmt = (this.activeDuelLobby && this.activeDuelLobby.format === '2v2') ? '2v2' : '1v1';
+              this.handleDuelCallBot('join_or_start', this.activeDuelLobbyId || '', fmt);
             });
           }
 
@@ -1388,9 +1435,18 @@
             });
           }
 
+          this._viewportW = Math.max(1, window.innerWidth || 1280);
+          this._viewportH = Math.max(1, window.innerHeight || 720);
+          this._viewportDirty = true;
+          this._detectedRefreshDt = CONFIG.dt;
+          this._pendingPerfPixelRatio = null;
+
           window.addEventListener('resize', () => {
-            const width = window.innerWidth;
-            const height = window.innerHeight;
+            const width = Math.max(1, window.innerWidth);
+            const height = Math.max(1, window.innerHeight);
+            this._viewportW = width;
+            this._viewportH = height;
+            this._viewportDirty = true;
             const aspect = width / height;
             this.camera.aspect = aspect;
             this.camera.updateProjectionMatrix();
@@ -1398,6 +1454,11 @@
             this.renderer.setSize(width, height);
             if (this.scene && this.scene.background && this.scene.background.isTexture && typeof this.applyCoverAspectToBgTexture === 'function') {
               this.applyCoverAspectToBgTexture(this.scene.background);
+            }
+            if (Array.isArray(this._bgVideoTextures) && typeof this.applyCoverAspectToBgTexture === 'function') {
+              for (let vi = 0; vi < this._bgVideoTextures.length; vi++) {
+                if (this._bgVideoTextures[vi]) this.applyCoverAspectToBgTexture(this._bgVideoTextures[vi]);
+              }
             }
           });
         }
@@ -1471,6 +1532,7 @@
           if (this._countdownTimer) clearInterval(this._countdownTimer);
           this.updateResetTimerUI();
           this._countdownTimer = setInterval(() => {
+            if (this.state === GAME_STATE.PLAYING || (typeof document !== 'undefined' && document.hidden)) return;
             this.updateResetTimerUI();
           }, 1000);
         }
@@ -1714,8 +1776,10 @@
             document.activeElement.blur();
           }
           this.physicsAccumulator = 0;
+          this._simVisualTimeSec = 0;
+          this._simVisualTimeInitialized = false;
+          this._runStartRafAnchored = false;
           const runNow = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-          this.lastFrameTime = runNow;
           this.runStartWallMs = runNow;
           this.sound.playFlap();
         }
@@ -2241,11 +2305,14 @@
 
         clearPipes() {
           if (!this.pipePool) this.pipePool = [];
-          for (const pipe of this.pipes) {
+          for (let i = 0; i < this.pipes.length; i++) {
+            const pipe = this.pipes[i];
             if (pipe && pipe.group) {
-              this.scene.remove(pipe.group);
               if (this.pipePool.length < 12) {
+                pipe.group.visible = false;
                 this.pipePool.push(pipe.group);
+              } else {
+                this.scene.remove(pipe.group);
               }
             }
           }
@@ -2335,10 +2402,12 @@
             }
 
             if (pipe.x < CONFIG.pipeDespawnX) {
-              this.scene.remove(pipe.group);
               if (!this.pipePool) this.pipePool = [];
               if (this.pipePool.length < 12) {
+                pipe.group.visible = false;
                 this.pipePool.push(pipe.group);
+              } else {
+                this.scene.remove(pipe.group);
               }
               this.pipes.splice(i, 1);
             }
@@ -2358,7 +2427,7 @@
             const nextX = this.pipes.length > 0
               ? (this.pipes[this.pipes.length - 1].x + activeSpawnDist)
               : (isExtremeRun ? CONFIG.difficulties.extreme.initialPipeSpawnX : CONFIG.pipeSpawnX);
-            this.spawnPipePair(nextX);
+            this.spawnPipePair(nextX, scrollSpeed * dt);
           }
 
           if (this.checkCollisions()) {
@@ -2368,6 +2437,48 @@
             }
             this.triggerGameOver();
           }
+        }
+
+        // ------------------------------------------------------------------------
+        // REFRESH-RATE-ADAPTIVE VSYNC FRAME PACER (60/75/90/120/144/165/240HZ)
+        // ------------------------------------------------------------------------
+        getSmoothedFrameDt(rawDt) {
+          if (!Number.isFinite(rawDt) || rawDt <= 0.0001) return this._detectedRefreshDt || CONFIG.dt;
+          if (rawDt > 0.05) return Math.min(rawDt, 0.5);
+
+          // Track the display's true refresh rate via a steady rolling average so a single
+          // jittery frame on 144Hz can NEVER mis-snap to 165Hz or 120Hz!
+          if (!this._emaFrameDt || !Number.isFinite(this._emaFrameDt)) {
+            this._emaFrameDt = rawDt;
+          } else {
+            this._emaFrameDt = this._emaFrameDt * 0.90 + rawDt * 0.10;
+          }
+
+          const stdPeriods = [
+            1 / 60, 1 / 75, 1 / 90, 1 / 100, 1 / 120, 1 / 144, 1 / 165, 1 / 180, 1 / 240
+          ];
+          let lockedPeriod = this._detectedRefreshDt || CONFIG.dt;
+          let bestEmaErr = Infinity;
+          for (let i = 0; i < stdPeriods.length; i++) {
+            const p = stdPeriods[i];
+            const err = Math.abs(this._emaFrameDt - p);
+            if (err < bestEmaErr) {
+              bestEmaErr = err;
+              lockedPeriod = p;
+            }
+          }
+          // Lock to the standard refresh period matching our rolling EMA (within 6%)
+          if (bestEmaErr <= lockedPeriod * 0.06) {
+            this._detectedRefreshDt = lockedPeriod;
+          }
+
+          // Snap OS/DWM VSync jitter strictly to the locked display refresh period
+          const targetPeriod = this._detectedRefreshDt || lockedPeriod;
+          const tol = Math.min(0.0020, targetPeriod * 0.16);
+          if (Math.abs(rawDt - targetPeriod) <= tol) {
+            return targetPeriod;
+          }
+          return rawDt;
         }
 
         // ------------------------------------------------------------------------
@@ -2390,30 +2501,9 @@
               : ((this.duelSpecSim && this.duelSpecSim.p2 && this.duelSpecSim.p2.speed > 0)
                 ? this.duelSpecSim.p2.speed
                 : (specDiffCfg.startSpeed || CONFIG.baseSpeed)));
-          const diff = this.getDifficultyParams();
-          const visualScrollSpeed = (this.state === GAME_STATE.PLAYING)
-            ? diff.speed
-            : (isSpectatingDuel && activeSpecLobby.status === 'playing'
-              ? activeSpecSimSpeed
-              : (this.state === GAME_STATE.START ? 3.2 : 0));
 
-          if (visualScrollSpeed > 0) {
-            this.groundTexture.offset.x = (this.groundTexture.offset.x + (visualScrollSpeed * frameDt) * 0.25) % 1.0;
-
-            for (const c of this.clouds) {
-              c.mesh.position.x -= visualScrollSpeed * c.speedFactor * frameDt;
-              if (c.mesh.position.x < -42) {
-                c.mesh.position.x = 45 + Math.random() * 6;
-              }
-            }
-
-            for (const item of this.sceneryItems) {
-              item.mesh.position.x -= visualScrollSpeed * item.speedFactor * frameDt;
-              if (item.mesh.position.x < -44) {
-                item.mesh.position.x = 46 + Math.random() * 4;
-              }
-            }
-          }
+          let worldScrollDt = frameDt;
+          let activeDiffParams = this.getDifficultyParams();
 
           if (this.state === GAME_STATE.START && !isSpectatingDuel) {
             const hoverY = CONFIG.birdStartY + Math.sin(this.elapsedTime * 3.6) * 0.42;
@@ -2428,63 +2518,82 @@
             this.rightWingPivot.rotation.x = -flapAngle;
           } else if (this.state === GAME_STATE.PLAYING) {
             this.birdMeshGroup.rotation.y = 0;
-            // Unified wall-clock-locked 60Hz fixed-timestep engine across ALL 4 modes (Easy, Medium, Hard & Extreme):
-            // - Preserves silky VSync phase smoothing on 60Hz/120Hz/144Hz/240Hz displays.
-            // - Never slows down into slow-motion on low-battery / battery-saver laptops (catches up to 30 ticks/frame,
-            //   down to 2 FPS, and anchors against real wall-clock elapsed time so speed stays strictly 1.00x!).
-            const rawStepDt = Number.isFinite(physicsDt) ? Math.max(0.0001, Math.min(physicsDt, 0.5)) : frameDt;
-            const stepDt = (rawStepDt <= 0.025 && Math.abs(rawStepDt - CONFIG.dt) < 0.0025) ? CONFIG.dt : rawStepDt;
+
+            // Anchor run wall-clock cleanly to rAF's own clock domain on the first rendered frame
+            if (!this._runStartRafAnchored && frameNowMs > 0) {
+              this.runStartWallMs = frameNowMs;
+              this._runStartRafAnchored = true;
+            }
+
+            // Refresh-rate-adaptive VSync smoothing across ALL displays (60Hz -> 240Hz)
+            // eliminates 0-tick / 2-tick cadence judder at every speed tier (1.0x -> 2.0x & Extreme)!
+            const stepDt = this.getSmoothedFrameDt(physicsDt);
             this.physicsAccumulator += stepDt;
 
-            // Anchor to real wall-clock elapsed time so throttled rAF / battery-saver can NEVER dilate game speed
-            if (this.runStartWallMs && frameNowMs > this.runStartWallMs) {
+            // Gentle wall-clock drift guard:
+            // - Never dumps sudden 35ms teleport bursts during normal 60-240Hz play
+            // - Smoothly bleeds small drift (>80ms) and catches up genuine battery-saver/tab stalls (>180ms)
+            if (this._runStartRafAnchored && this.runStartWallMs && frameNowMs > this.runStartWallMs) {
               const expectedWallSec = (frameNowMs - this.runStartWallMs) * 0.001;
               const simTotalSec = (this.currentTick * CONFIG.dt) + this.physicsAccumulator;
               const behindSec = expectedWallSec - simTotalSec;
-              if (behindSec > 0.035) {
-                this.physicsAccumulator += Math.min(behindSec, 0.5);
+              if (behindSec > 0.18) {
+                this.physicsAccumulator += Math.min(behindSec - 0.04, 0.35);
+              } else if (behindSec > 0.08) {
+                this.physicsAccumulator += Math.min(behindSec * 0.06, 0.0015);
               }
             }
 
-            const maxSteps = 30;
+            const maxSteps = 24;
             this.physicsAccumulator = Math.min(CONFIG.dt * maxSteps, this.physicsAccumulator);
             let steps = 0;
-            while (this.physicsAccumulator >= CONFIG.dt && steps < maxSteps && this.state === GAME_STATE.PLAYING) {
-              this.physicsAccumulator -= CONFIG.dt;
+            while (this.physicsAccumulator + 1e-9 >= CONFIG.dt && steps < maxSteps && this.state === GAME_STATE.PLAYING) {
+              this.physicsAccumulator = Math.max(0, this.physicsAccumulator - CONFIG.dt);
               this.stepPlayingPhysics();
               steps++;
             }
 
-            // Forward sub-tick visual prediction eliminates 16.7ms interpolation lag and backward pose snaps
-            // across 60Hz/120Hz/144Hz/240Hz without altering authoritative 60Hz physics!
+            // Exact C0/C1 continuous sub-tick interpolation (prev -> curr by alpha):
+            // Zero backward snaps on flaps, zero speed-tier jumps, butter-smooth at 1.0x -> 2.0x & Extreme!
             if (this.state === GAME_STATE.PLAYING) {
-              const subDt = Math.max(0, Math.min(CONFIG.dt, this.physicsAccumulator));
-              const activeStepDiff = this.getDifficultyParams();
-              const predictedY = this.simBirdY + this.birdVelocityY * subDt + 0.5 * activeStepDiff.gravity * subDt * subDt;
+              activeDiffParams = this.getDifficultyParams();
+              const alpha = Math.max(0, Math.min(1, this.physicsAccumulator / CONFIG.dt));
+              const interpY = this.prevBirdY + (this.simBirdY - this.prevBirdY) * alpha;
               this.birdGroup.position.y = Math.max(
                 CONFIG.groundY + CONFIG.birdRadius,
-                Math.min(CONFIG.ceilingY, predictedY)
+                Math.min(CONFIG.ceilingY, interpY)
               );
               for (let i = 0; i < this.pipes.length; i++) {
                 const p = this.pipes[i];
-                p.group.position.x = p.x - activeStepDiff.speed * subDt;
+                p.group.position.x = p.prevX + (p.x - p.prevX) * alpha;
               }
+
+              // Phase-lock ground, clouds & scenery to the EXACT same continuous simulation delta as pipes!
+              const currSimVisualTimeSec = (this.currentTick + alpha) * CONFIG.dt;
+              if (this._simVisualTimeInitialized) {
+                const deltaSim = currSimVisualTimeSec - this._simVisualTimeSec;
+                worldScrollDt = (deltaSim > 0 && deltaSim <= 0.1) ? deltaSim : stepDt;
+              } else {
+                worldScrollDt = stepDt;
+                this._simVisualTimeInitialized = true;
+              }
+              this._simVisualTimeSec = currSimVisualTimeSec;
             }
 
             const targetPitch = THREE.MathUtils.clamp(
-              (this.birdVelocityY / diff.speedRatio) * 0.065,
+              (this.birdVelocityY / activeDiffParams.speedRatio) * 0.065,
               -Math.PI * 0.42,
               Math.PI * 0.24
             );
             this.birdGroup.rotation.z = THREE.MathUtils.lerp(
               this.birdGroup.rotation.z,
               targetPitch,
-              Math.min(1, frameDt * 16)
+              Math.min(1, worldScrollDt * 16)
             );
 
-            this.wingFlapBoost = Math.max(0, this.wingFlapBoost - frameDt * 2.5);
+            this.wingFlapBoost = Math.max(0, this.wingFlapBoost - worldScrollDt * 2.5);
             const wingSpeed = 12 + this.wingFlapBoost * 18;
-            this.wingPhase += frameDt * wingSpeed;
+            this.wingPhase += worldScrollDt * wingSpeed;
             const flapAmp = 0.55 + this.wingFlapBoost * 0.4;
             const flapAngle = Math.sin(this.wingPhase) * flapAmp;
             this.leftWingPivot.rotation.x = flapAngle;
@@ -2498,6 +2607,32 @@
               );
               this.birdGroup.rotation.z = Math.max(-Math.PI * 0.48, this.birdGroup.rotation.z - frameDt * 6);
               this.birdMeshGroup.rotation.x += frameDt * 8;
+            }
+          }
+
+          const visualScrollSpeed = (this.state === GAME_STATE.PLAYING)
+            ? activeDiffParams.speed
+            : (isSpectatingDuel && activeSpecLobby.status === 'playing'
+              ? activeSpecSimSpeed
+              : (this.state === GAME_STATE.START ? 3.2 : 0));
+
+          if (visualScrollSpeed > 0) {
+            this.groundTexture.offset.x = (this.groundTexture.offset.x + (visualScrollSpeed * worldScrollDt) * 0.25) % 1.0;
+
+            for (let i = 0; i < this.clouds.length; i++) {
+              const c = this.clouds[i];
+              c.mesh.position.x -= visualScrollSpeed * c.speedFactor * worldScrollDt;
+              if (c.mesh.position.x < -42) {
+                c.mesh.position.x = 45 + Math.random() * 6;
+              }
+            }
+
+            for (let i = 0; i < this.sceneryItems.length; i++) {
+              const item = this.sceneryItems[i];
+              item.mesh.position.x -= visualScrollSpeed * item.speedFactor * worldScrollDt;
+              if (item.mesh.position.x < -44) {
+                item.mesh.position.x = 46 + Math.random() * 4;
+              }
             }
           }
 
@@ -2610,8 +2745,13 @@
           this._autoPerfTier = nextTier;
           if (!this.renderer) return;
           const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
-          if (typeof this.renderer.setPixelRatio === 'function') {
-            this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+          // Defer WebGL framebuffer resize (setPixelRatio) until not actively flying so it NEVER causes a mid-jump hitch!
+          const targetPr = Math.min(dpr, 1.0);
+          if (this.state === GAME_STATE.PLAYING) {
+            this._pendingPerfPixelRatio = targetPr;
+          } else if (typeof this.renderer.setPixelRatio === 'function') {
+            this.renderer.setPixelRatio(targetPr);
+            this._viewportDirty = true;
           }
           if (nextTier === 1) {
             if (this.renderer.shadowMap && this.renderer.shadowMap.enabled && typeof THREE !== 'undefined') {
@@ -2631,6 +2771,11 @@
           if ((typeof document !== 'undefined' && document.hidden) || !Number.isFinite(rawDt) || rawDt <= 0.002 || rawDt >= 0.5) {
             return;
           }
+          if (this._pendingPerfPixelRatio !== null && this.state !== GAME_STATE.PLAYING && this.renderer && typeof this.renderer.setPixelRatio === 'function') {
+            this.renderer.setPixelRatio(this._pendingPerfPixelRatio);
+            this._pendingPerfPixelRatio = null;
+            this._viewportDirty = true;
+          }
           if ((this._autoPerfTier || 0) >= 2) return;
           this._fpsAccumMs = (this._fpsAccumMs || 0) + (rawDt * 1000);
           this._fpsSampleCount = (this._fpsSampleCount || 0) + 1;
@@ -2639,13 +2784,13 @@
           const avgFps = (this._fpsSampleCount * 1000) / Math.max(1, this._fpsAccumMs);
           this._fpsAccumMs = 0;
           this._fpsSampleCount = 0;
-          if (avgFps < 45) {
+          if (avgFps < 50) {
             this._lowFpsStreak = (this._lowFpsStreak || 0) + 1;
-            if (this._lowFpsStreak >= 2 || avgFps < 28) {
+            if (this._lowFpsStreak >= 2 || avgFps < 34) {
               this._lowFpsStreak = 0;
               this.stepDownAutoPerformanceTier();
             }
-          } else if (avgFps >= 52) {
+          } else if (avgFps >= 55) {
             this._lowFpsStreak = 0;
           }
         }
@@ -2659,8 +2804,10 @@
           // so low-battery / battery-saver FPS drops NEVER create slow-motion!
           const dt = Number.isFinite(rawDt) ? Math.max(0.0001, Math.min(rawDt, 0.05)) : 0.016;
           const physicsDt = Number.isFinite(rawDt) ? Math.max(0.0001, Math.min(rawDt, 0.5)) : 0.016;
+          // Warm display refresh-rate lock continuously (even in lobby) so frame #1 of every run is already VSync-locked!
+          const smoothVisualDt = (this.state !== GAME_STATE.PLAYING) ? this.getSmoothedFrameDt(dt) : dt;
           try {
-            this.update(dt, physicsDt, now);
+            this.update(smoothVisualDt, physicsDt, now);
           } catch (err) {
             console.warn('Recoverable frame update error:', err);
           }
@@ -2671,16 +2818,24 @@
             }
           } catch (_) {}
           try {
-            this.renderSpotlight3DTurntable();
+            if (this.state === GAME_STATE.START && this.currentAppView === 'skins') {
+              this.renderSpotlight3DTurntable();
+              this._viewportDirty = true;
+            }
           } catch (_) {}
           if (this.renderer && this.scene && this.camera) {
             if (this.duelSpectatingLobbyId && this.duelSpectatingLobby) {
               this.renderDuelSpectatorSplitScreen(dt);
+              this._viewportDirty = true;
             } else if (this.duelSoloSpectatingOpp && this.activeDuelLobby && this.activeDuelLobby.status === 'playing') {
               this.renderSoloOpponentSpectate(dt);
+              this._viewportDirty = true;
             } else {
-              this.renderer.setScissorTest(false);
-              this.renderer.setViewport(0, 0, Math.max(1, window.innerWidth), Math.max(1, window.innerHeight));
+              if (this._viewportDirty) {
+                this.renderer.setScissorTest(false);
+                this.renderer.setViewport(0, 0, this._viewportW || Math.max(1, window.innerWidth), this._viewportH || Math.max(1, window.innerHeight));
+                this._viewportDirty = false;
+              }
               this.renderer.render(this.scene, this.camera);
             }
           }
@@ -2710,9 +2865,14 @@
           this.currentDuelRankedMode = 'elo';
           this.duelLobbies = [];
           this.duelRankedLeaderboard = [];
+          this.duel2v2RankedLeaderboard = [];
           this.duelHighScoreLeaderboard = [];
           this.duelHighScoreAllMatches = [];
-          this.myDuelStats = { duelElo: 1000, duelWins: 0, duelLosses: 0, duelMatches: 0, duelCoins: 0, duelBestMatchPoints: 0, rank: null, highScoreRank: null };
+          this.myDuelStats = {
+            duelElo: 1000, duelWins: 0, duelLosses: 0, duelMatches: 0, rank: null,
+            duel2v2Elo: 1000, duel2v2Wins: 0, duel2v2Losses: 0, duel2v2Matches: 0, rank2v2: null,
+            duelCoins: 0, duelBestMatchPoints: 0, highScoreRank: null
+          };
           this.activeDuelLobby = null;
           this.activeDuelLobbyId = null;
           this._duelStateEpoch = 0;
@@ -2878,12 +3038,13 @@
           return uname.toLowerCase() === 'medonut';
         }
 
-        async handleDuelCallBot(mode = 'join_or_start', lobbyId = '') {
+        async handleDuelCallBot(mode = 'join_or_start', lobbyId = '', format = '1v1') {
           if (!this.isMeDonutUser()) return;
           try {
             const res = await this.apiRequest('/api/duels/call-bot', 'POST', {
               mode,
               lobbyId,
+              format: format === '2v2' ? '2v2' : '1v1',
               clientId: this.duelClientId,
               guestUsername: this.getDuelDisplayUsername(),
               selectedSkin: this.selectedSkinId || 'classic',
@@ -2901,17 +3062,22 @@
           }
         }
 
-        async handleDuelAdminSetElo(targetUsername, newElo) {
+        async handleDuelAdminSetElo(targetUsername, newElo, mode = '1v1') {
           if (!this.isMeDonutUser() || !targetUsername) return;
+          const cleanMode = mode === '2v2' ? '2v2' : '1v1';
           try {
             const res = await this.apiRequest('/api/duels/admin-set-elo', 'POST', {
               username: targetUsername,
               newElo: Number(newElo),
+              mode: cleanMode,
               clientId: this.duelClientId
             });
             if (res && res.ok) {
               if (Array.isArray(res.rankedLeaderboard)) {
                 this.duelRankedLeaderboard = res.rankedLeaderboard;
+              }
+              if (Array.isArray(res.ranked2v2Leaderboard)) {
+                this.duel2v2RankedLeaderboard = res.ranked2v2Leaderboard;
               }
               if (Array.isArray(res.lobbies)) {
                 this.duelLobbies = res.lobbies;
@@ -3028,6 +3194,9 @@
             if (Array.isArray(data.rankedLeaderboard)) {
               this.duelRankedLeaderboard = data.rankedLeaderboard;
             }
+            if (Array.isArray(data.ranked2v2Leaderboard)) {
+              this.duel2v2RankedLeaderboard = data.ranked2v2Leaderboard;
+            }
             if (Array.isArray(data.duelHighScoreLeaderboard)) {
               this.duelHighScoreLeaderboard = data.duelHighScoreLeaderboard;
             }
@@ -3039,6 +3208,9 @@
               if (this.currentUser) {
                 if (typeof data.myDuelStats.duelElo === 'number') {
                   this.currentUser.duelElo = data.myDuelStats.duelElo;
+                }
+                if (typeof data.myDuelStats.duel2v2Elo === 'number') {
+                  this.currentUser.duel2v2Elo = data.myDuelStats.duel2v2Elo;
                 }
                 if (typeof data.myDuelStats.duelCoins === 'number') {
                   this.currentUser.duelCoins = Math.round(data.myDuelStats.duelCoins);
@@ -3087,11 +3259,13 @@
           }
         }
 
-        async handleDuelQuickMatch() {
+        async handleDuelQuickMatch(format = '1v1') {
           if (this._duelActionInFlight) return;
           this._duelActionInFlight = true;
+          const cleanFormat = format === '2v2' ? '2v2' : '1v1';
           try {
             const res = await this.apiRequest('/api/duels/quick-match', 'POST', {
+              format: cleanFormat,
               clientId: this.duelClientId,
               guestUsername: this.getDuelDisplayUsername(),
               selectedSkin: this.selectedSkinId || 'classic',
@@ -3109,6 +3283,30 @@
           }
         }
 
+        async handleDuelSwitchTeam() {
+          if (!this.activeDuelLobbyId || !this.activeDuelLobby || this.activeDuelLobby.format !== '2v2' || this.activeDuelLobby.status !== 'waiting') return;
+          if (this._duelActionInFlight) return;
+          this._duelActionInFlight = true;
+          try {
+            const res = await this.apiRequest('/api/duels/switch-team', 'POST', {
+              lobbyId: this.activeDuelLobbyId,
+              clientId: this.duelClientId,
+              guestUsername: this.getDuelDisplayUsername()
+            });
+            if (res && res.lobby) {
+              if (Array.isArray(res.lobbies)) this.duelLobbies = res.lobbies;
+              this.activeDuelLobby = res.lobby;
+              this.renderDuelLobbiesList();
+            }
+          } catch (err) {
+            if (err && err.message && typeof this.showLockerToast === 'function') {
+              this.showLockerToast(err.message, true);
+            }
+          } finally {
+            this._duelActionInFlight = false;
+          }
+        }
+
         async handleDuelCreateLobby() {
           if (this._duelActionInFlight) return;
           this._duelActionInFlight = true;
@@ -3116,12 +3314,17 @@
           const pwInput = document.getElementById('duel-create-password-input');
           const msgEl = document.getElementById('duel-create-msg');
           const customName = nameInput ? nameInput.value.trim() : '';
+          const format = this.duelCreateFormat === '2v2' ? '2v2' : '1v1';
           const isFriendly = Boolean(this.duelCreateIsFriendly);
           const customPassword = (isFriendly && pwInput) ? pwInput.value.trim() : '';
+          const defaultName = format === '2v2'
+            ? `${this.getDuelDisplayUsername()}'s 2v2 Duel`
+            : `${this.getDuelDisplayUsername()}'s Duel`;
           try {
             if (msgEl) msgEl.textContent = 'Creating lobby...';
             const res = await this.apiRequest('/api/duels/create', 'POST', {
-              name: customName || `${this.getDuelDisplayUsername()}'s Duel`,
+              name: customName || defaultName,
+              format,
               isFriendly,
               password: customPassword,
               clientId: this.duelClientId,
@@ -3135,6 +3338,7 @@
             if (res && res.lobby) {
               if (Array.isArray(res.lobbies)) this.duelLobbies = res.lobbies;
               if (Array.isArray(res.rankedLeaderboard)) this.duelRankedLeaderboard = res.rankedLeaderboard;
+              if (Array.isArray(res.ranked2v2Leaderboard)) this.duel2v2RankedLeaderboard = res.ranked2v2Leaderboard;
               if (typeof this.activateDuelTab === 'function') {
                 this.activateDuelTab('join', false);
               }
@@ -3365,7 +3569,10 @@
         }
 
         getDuelMyAndOppSlots(lobby) {
-          if (!lobby || !Array.isArray(lobby.players)) return { me: null, opp: null, p1: null, p2: null };
+          if (!lobby || !Array.isArray(lobby.players)) {
+            return { me: null, opp: null, p1: null, p2: null, is2v2: false, myTeam: 'a', oppTeam: 'b', myTeamPlayers: [], oppTeamPlayers: [], teamA: [], teamB: [] };
+          }
+          const is2v2 = lobby.format === '2v2';
           const p1 = lobby.players[0] || null;
           const p2 = lobby.players[1] || null;
           let me = lobby.players.find(p => p.slotId === this.duelClientId) || null;
@@ -3373,20 +3580,58 @@
             const myUKey = this.getDuelDisplayUsername().toLowerCase();
             me = lobby.players.find(p => p.usernameKey === myUKey) || p1;
           }
-          const opp = (me === p1) ? p2 : p1;
-          return { me, opp, p1, p2 };
+          if (!is2v2) {
+            const opp = (me === p1) ? p2 : p1;
+            return {
+              me,
+              opp,
+              p1,
+              p2,
+              is2v2: false,
+              myTeam: me === p2 ? 'b' : 'a',
+              oppTeam: me === p2 ? 'a' : 'b',
+              myTeamPlayers: me ? [me] : [],
+              oppTeamPlayers: opp ? [opp] : [],
+              teamA: p1 ? [p1] : [],
+              teamB: p2 ? [p2] : []
+            };
+          }
+          const teamA = lobby.players.filter(p => p && p.team !== 'b');
+          const teamB = lobby.players.filter(p => p && p.team === 'b');
+          const myTeam = (me && me.team === 'b') ? 'b' : 'a';
+          const oppTeam = myTeam === 'a' ? 'b' : 'a';
+          const myTeamPlayers = myTeam === 'a' ? teamA : teamB;
+          const oppTeamPlayers = oppTeam === 'a' ? teamA : teamB;
+          const rKey = lobby.currentRound || 'easy';
+          const isFlying = (p) => Boolean(p && p !== me && !(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished) && (!p.live || p.live.alive !== false));
+          const liveTeammate = myTeamPlayers.find(isFlying) || null;
+          const liveEnemy = oppTeamPlayers.find(isFlying) || null;
+          const opp = liveTeammate || liveEnemy || oppTeamPlayers[0] || lobby.players.find(p => p !== me) || null;
+          return {
+            me,
+            opp,
+            p1: teamA[0] || p1,
+            p2: teamB[0] || p2,
+            is2v2: true,
+            myTeam,
+            oppTeam,
+            myTeamPlayers,
+            oppTeamPlayers,
+            teamA,
+            teamB
+          };
         }
 
         syncDuelMatchState(lobby) {
           if (!lobby) return;
-          const { me, opp, p1, p2 } = this.getDuelMyAndOppSlots(lobby);
+          const { me, opp, p1, p2, is2v2, teamA, teamB, myTeamPlayers, oppTeamPlayers } = this.getDuelMyAndOppSlots(lobby);
 
           if (me && me.leftMatch) {
             this.releaseStuckDuelState(true);
             return;
           }
 
-          // 1. Waiting for 2nd player
+          // 1. Waiting for players (1/2 for 1v1 or X/4 for 2v2)
           if (lobby.status === 'waiting') {
             this.exitSoloOpponentSpectate();
             this.hideAllDuelOverlays();
@@ -3397,7 +3642,7 @@
             return;
           }
 
-          // When 2 players are in the lobby (countdown / playing / round_summary / finished),
+          // When match is active (countdown / playing / round_summary / finished),
           // hide the menu cards so the 3D Flappy Bird gameplay is visible in the background!
           const startScr = document.getElementById('start-screen');
           if (startScr) startScr.classList.remove('active');
@@ -3410,7 +3655,7 @@
             topBarEl.style.setProperty('display', 'none', 'important');
           }
 
-          // 2. 3-Second Countdown before Round 1 (Easy 1x), Round 2 (Medium 2x), or Round 3 (Hard 3x)
+          // 2. 3-Second Countdown before Round 1 (Easy 1x), Round 2 (Medium 2x), Round 3 (Hard 3x), or Round 4 (Extreme 10x)
           if (lobby.status === 'countdown') {
             this.duelRoundPlaying = null;
             this.duelRoundFinishedLocal = false;
@@ -3433,28 +3678,37 @@
 
             const matchupEl = document.getElementById('duel-countdown-matchup');
             if (matchupEl) {
-              const p1Text = p1 ? `${p1.username} (${p1.elo} ELO)` : 'Player 1';
-              const p2Text = p2 ? `${p2.username} (${p2.elo} ELO)` : 'Player 2';
-              matchupEl.textContent = `${p1Text}  ⚔️  ${p2Text}`;
+              if (is2v2) {
+                const aNames = teamA.map(p => `${p.username} (${p.elo})`).join(' & ') || 'Team A';
+                const bNames = teamB.map(p => `${p.username} (${p.elo})`).join(' & ') || 'Team B';
+                matchupEl.textContent = `🔵 ${aNames}  ⚔️  🔴 ${bNames}`;
+              } else {
+                const p1Text = p1 ? `${p1.username} (${p1.elo} ELO)` : 'Player 1';
+                const p2Text = p2 ? `${p2.username} (${p2.elo} ELO)` : 'Player 2';
+                matchupEl.textContent = `${p1Text}  ⚔️  ${p2Text}`;
+              }
             }
             const roundTagEl = document.getElementById('duel-countdown-round-tag');
             if (roundTagEl) {
+              const fmtPrefix = is2v2 ? '👥 2v2 • ' : '';
               const modePrefix = lobby.isFriendly ? '🤝 FRIENDLY (0 ELO) • ' : '🏆 RANKED • ';
               const totalRnds = lobby.totalRounds || 4;
-              roundTagEl.textContent = `${modePrefix}ROUND ${lobby.currentRoundNumber} OF ${totalRnds} — ${(lobby.currentRoundLabel || 'EASY').toUpperCase()} MODE (${lobby.currentMultiplier}x POINTS)`;
+              roundTagEl.textContent = `${fmtPrefix}${modePrefix}ROUND ${lobby.currentRoundNumber} OF ${totalRnds} — ${(lobby.currentRoundLabel || 'EASY').toUpperCase()} MODE (${lobby.currentMultiplier}x POINTS)`;
             }
             const numEl = document.getElementById('duel-countdown-number');
             if (numEl) numEl.textContent = String(sec);
             const subEl = document.getElementById('duel-countdown-sub');
             if (subEl) {
-              subEl.textContent = `Every pipe passed in ${lobby.currentRoundLabel} mode counts ${lobby.currentMultiplier}x towards your Total Points!`;
+              subEl.textContent = is2v2
+                ? `Both teammates' points add together! Every pipe in ${lobby.currentRoundLabel} mode counts ${lobby.currentMultiplier}x!`
+                : `Every pipe passed in ${lobby.currentRoundLabel} mode counts ${lobby.currentMultiplier}x towards your Total Points!`;
             }
 
             this.showDuelBackdropSubView('duel-view-countdown');
             return;
           }
 
-          // 3. Playing Active Round (Easy / Medium / Hard)
+          // 3. Playing Active Round (Easy / Medium / Hard / Extreme)
           if (lobby.status === 'playing') {
             const rKey = lobby.currentRound || 'easy';
             const myRound = me && me.rounds && me.rounds[rKey] ? me.rounds[rKey] : { rawScore: 0, weightedScore: 0, finished: false };
@@ -3496,12 +3750,16 @@
                 this.submitPendingDuelRoundFinish();
               }
 
-              // I have already crashed in this round — spectate opponent full-screen until they die!
+              // I have already crashed in this round — spectate a still-flying player full-screen until everyone finishes!
               const liveHud = document.getElementById('duel-live-hud');
               if (liveHud) liveHud.style.display = 'none';
 
               const oppStillFlying = Boolean(opp && !oppRound.finished && (!opp.live || opp.live.alive !== false));
               if (oppStillFlying && this.duelSpecSim && this.duelSpecSim.opp) {
+                if (this._soloSpecTargetSlotId !== opp.slotId) {
+                  this._soloSpecTargetSlotId = opp.slotId;
+                  this.duelSpecSim.opp = this.createEmptySpecSim();
+                }
                 this.pushSpectatorSnapshot(this.duelSpecSim.opp, opp, lobby.status);
                 if (Date.now() >= (this.duelSoloSpectateDelayUntil || 0)) {
                   this.enterSoloOpponentSpectate(lobby, me, opp);
@@ -3518,32 +3776,65 @@
                 waitTitle.textContent = `Round ${lobby.currentRoundNumber} (${lobby.currentRoundLabel} • ${lobby.currentMultiplier}x) — You Got ${myRound.rawScore} (${myRound.weightedScore} PTS)`;
               }
               const waitSub = document.getElementById('duel-waiting-opp-sub');
-              if (waitSub) {
-                waitSub.textContent = `Waiting for ${opp ? opp.username : 'opponent'} to finish Round ${lobby.currentRoundNumber}...`;
+              const mult = lobby.currentMultiplier || 1;
+              if (is2v2) {
+                const stillFlyingCount = (lobby.players || []).filter(p => p && !(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished)).length;
+                if (waitSub) {
+                  waitSub.textContent = stillFlyingCount > 0
+                    ? `Waiting for ${stillFlyingCount} remaining pilot(s) to finish Round ${lobby.currentRoundNumber}...`
+                    : `Finalizing Round ${lobby.currentRoundNumber} results...`;
+                }
+                const sumTeamLive = (arr) => arr.reduce((s, p) => {
+                  const raw = (p.live && typeof p.live.score === 'number' && !(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished))
+                    ? p.live.score
+                    : ((p.rounds && p.rounds[rKey] && p.rounds[rKey].rawScore) || 0);
+                  return s + raw * mult;
+                }, 0);
+                const teamStatusText = (arr) => {
+                  const flying = arr.filter(p => !(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished)).length;
+                  return flying > 0 ? `🟢 ${flying}/${arr.length} Flying...` : '💥 Team Finished';
+                };
+                const wP1Name = document.getElementById('duel-wait-p1-name');
+                const wP1Val = document.getElementById('duel-wait-p1-val');
+                const wP1St = document.getElementById('duel-wait-p1-status');
+                if (wP1Name) wP1Name.textContent = `🔵 Your Team (${myTeamPlayers.map(p => p.username).join(' & ')})`;
+                if (wP1Val) wP1Val.textContent = `${sumTeamLive(myTeamPlayers)} pts`;
+                if (wP1St) wP1St.textContent = teamStatusText(myTeamPlayers);
+
+                const wP2Name = document.getElementById('duel-wait-p2-name');
+                const wP2Val = document.getElementById('duel-wait-p2-val');
+                const wP2St = document.getElementById('duel-wait-p2-status');
+                if (wP2Name) wP2Name.textContent = `🔴 Enemy Team (${oppTeamPlayers.map(p => p.username).join(' & ')})`;
+                if (wP2Val) wP2Val.textContent = `${sumTeamLive(oppTeamPlayers)} pts`;
+                if (wP2St) wP2St.textContent = teamStatusText(oppTeamPlayers);
+              } else {
+                if (waitSub) {
+                  waitSub.textContent = `Waiting for ${opp ? opp.username : 'opponent'} to finish Round ${lobby.currentRoundNumber}...`;
+                }
+
+                const wP1Name = document.getElementById('duel-wait-p1-name');
+                const wP1Val = document.getElementById('duel-wait-p1-val');
+                const wP1St = document.getElementById('duel-wait-p1-status');
+                if (wP1Name) wP1Name.textContent = me ? me.username : 'You';
+                if (wP1Val) wP1Val.textContent = `${myRound.rawScore} (${myRound.weightedScore} pts)`;
+                if (wP1St) wP1St.textContent = '💥 Finished Round';
+
+                const wP2Name = document.getElementById('duel-wait-p2-name');
+                const wP2Val = document.getElementById('duel-wait-p2-val');
+                const wP2St = document.getElementById('duel-wait-p2-status');
+                const oppLiveRaw = opp && opp.live ? opp.live.score : oppRound.rawScore;
+                const oppLivePts = oppLiveRaw * mult;
+                if (wP2Name) wP2Name.textContent = opp ? opp.username : 'Opponent';
+                if (wP2Val) wP2Val.textContent = `${oppLiveRaw} (${oppLivePts} pts)`;
+                if (wP2St) wP2St.textContent = oppRound.finished ? '💥 Finished Round' : '🟢 Still Flying...';
               }
-
-              const wP1Name = document.getElementById('duel-wait-p1-name');
-              const wP1Val = document.getElementById('duel-wait-p1-val');
-              const wP1St = document.getElementById('duel-wait-p1-status');
-              if (wP1Name) wP1Name.textContent = me ? me.username : 'You';
-              if (wP1Val) wP1Val.textContent = `${myRound.rawScore} (${myRound.weightedScore} pts)`;
-              if (wP1St) wP1St.textContent = '💥 Finished Round';
-
-              const wP2Name = document.getElementById('duel-wait-p2-name');
-              const wP2Val = document.getElementById('duel-wait-p2-val');
-              const wP2St = document.getElementById('duel-wait-p2-status');
-              const oppLiveRaw = opp && opp.live ? opp.live.score : oppRound.rawScore;
-              const oppLivePts = oppLiveRaw * (lobby.currentMultiplier || 1);
-              if (wP2Name) wP2Name.textContent = opp ? opp.username : 'Opponent';
-              if (wP2Val) wP2Val.textContent = `${oppLiveRaw} (${oppLivePts} pts)`;
-              if (wP2St) wP2St.textContent = oppRound.finished ? '💥 Finished Round' : '🟢 Still Flying...';
 
               this.showDuelBackdropSubView('duel-view-waiting-opponent');
             }
             return;
           }
 
-          // 4. Between-Round Summary (First when BOTH players have died in the round!)
+          // 4. Between-Round Summary (Shown when ALL players have died in the round!)
           if (lobby.status === 'round_summary') {
             this.duelRoundPlaying = null;
             this.duelRoundFinishedLocal = false;
@@ -3560,7 +3851,7 @@
             return;
           }
 
-          // 5. Final Match Results (After Round 3 Hard: All points counted together + Ranked Elo changes!)
+          // 5. Final Match Results (After Round 4 Extreme: All points counted together + Ranked Elo changes!)
           if (lobby.status === 'finished') {
             this.duelRoundPlaying = null;
             this.duelRoundFinishedLocal = false;
@@ -3580,34 +3871,60 @@
         populateDuelRoundSummaryModal(lobby) {
           const rKey = lobby.currentRound || 'easy';
           const mult = lobby.currentMultiplier || 1;
-          const p1 = lobby.players[0] || { username: 'Player 1', elo: 1000, totalPoints: 0, rounds: {} };
-          const p2 = lobby.players[1] || { username: 'Player 2', elo: 1000, totalPoints: 0, rounds: {} };
-          const r1 = (p1.rounds && p1.rounds[rKey]) || { rawScore: 0, weightedScore: 0 };
-          const r2 = (p2.rounds && p2.rounds[rKey]) || { rawScore: 0, weightedScore: 0 };
+          const is2v2 = lobby.format === '2v2';
+          const totalRnds = lobby.totalRounds || 4;
 
           const badgeEl = document.getElementById('duel-summary-round-badge');
-          const totalRnds = lobby.totalRounds || 4;
-          if (badgeEl) badgeEl.textContent = `ROUND ${lobby.currentRoundNumber} OF ${totalRnds} COMPLETE`;
+          if (badgeEl) badgeEl.textContent = `${is2v2 ? '👥 2v2 • ' : ''}ROUND ${lobby.currentRoundNumber} OF ${totalRnds} COMPLETE`;
           const titleEl = document.getElementById('duel-summary-title');
           if (titleEl) titleEl.textContent = `Round ${lobby.currentRoundNumber}: ${lobby.currentRoundLabel} (${mult}x) Results`;
+          const subTitleEl = document.getElementById('duel-summary-subtitle');
+          if (subTitleEl) {
+            subTitleEl.textContent = is2v2
+              ? 'All 4 pilots have finished the round! Teammate points are combined.'
+              : 'Both players have finished the round!';
+          }
 
           const sP1Name = document.getElementById('duel-sum-p1-name');
           const sP1Raw = document.getElementById('duel-sum-p1-raw');
           const sP1Pts = document.getElementById('duel-sum-p1-pts');
           const sP1Tot = document.getElementById('duel-sum-p1-total');
-          if (sP1Name) sP1Name.textContent = `${p1.username} (${p1.elo} ELO)`;
-          if (sP1Raw) sP1Raw.textContent = mult > 1 ? `Score: ${r1.rawScore} × ${mult} (${lobby.currentRoundLabel})` : `Score: ${r1.rawScore} (${lobby.currentRoundLabel})`;
-          if (sP1Pts) sP1Pts.textContent = `+${r1.weightedScore} PTS`;
-          if (sP1Tot) sP1Tot.textContent = `Total So Far: ${p1.totalPoints} PTS`;
-
           const sP2Name = document.getElementById('duel-sum-p2-name');
           const sP2Raw = document.getElementById('duel-sum-p2-raw');
           const sP2Pts = document.getElementById('duel-sum-p2-pts');
           const sP2Tot = document.getElementById('duel-sum-p2-total');
-          if (sP2Name) sP2Name.textContent = `${p2.username} (${p2.elo} ELO)`;
-          if (sP2Raw) sP2Raw.textContent = mult > 1 ? `Score: ${r2.rawScore} × ${mult} (${lobby.currentRoundLabel})` : `Score: ${r2.rawScore} (${lobby.currentRoundLabel})`;
-          if (sP2Pts) sP2Pts.textContent = `+${r2.weightedScore} PTS`;
-          if (sP2Tot) sP2Tot.textContent = `Total So Far: ${p2.totalPoints} PTS`;
+
+          if (is2v2) {
+            const teamA = (lobby.players || []).filter(p => p && p.team !== 'b');
+            const teamB = (lobby.players || []).filter(p => p && p.team === 'b');
+            const fillTeamSummary = (teamLabel, members, nameEl, rawEl, ptsEl, totEl) => {
+              const memberNames = members.map(p => p.username).join(' & ') || teamLabel;
+              const breakdown = members.map(p => `${p.username}: ${(p.rounds && p.rounds[rKey] && p.rounds[rKey].rawScore) || 0}`).join(' + ');
+              const roundPts = members.reduce((s, p) => s + ((p.rounds && p.rounds[rKey] && p.rounds[rKey].weightedScore) || 0), 0);
+              const totalPts = members.reduce((s, p) => s + (p.totalPoints || 0), 0);
+              if (nameEl) nameEl.textContent = `${teamLabel}: ${memberNames}`;
+              if (rawEl) rawEl.textContent = mult > 1 ? `${breakdown} (×${mult})` : breakdown;
+              if (ptsEl) ptsEl.textContent = `+${roundPts} PTS`;
+              if (totEl) totEl.textContent = `Team Total: ${totalPts} PTS`;
+            };
+            fillTeamSummary('🔵 Team A', teamA, sP1Name, sP1Raw, sP1Pts, sP1Tot);
+            fillTeamSummary('🔴 Team B', teamB, sP2Name, sP2Raw, sP2Pts, sP2Tot);
+          } else {
+            const p1 = lobby.players[0] || { username: 'Player 1', elo: 1000, totalPoints: 0, rounds: {} };
+            const p2 = lobby.players[1] || { username: 'Player 2', elo: 1000, totalPoints: 0, rounds: {} };
+            const r1 = (p1.rounds && p1.rounds[rKey]) || { rawScore: 0, weightedScore: 0 };
+            const r2 = (p2.rounds && p2.rounds[rKey]) || { rawScore: 0, weightedScore: 0 };
+
+            if (sP1Name) sP1Name.textContent = `${p1.username} (${p1.elo} ELO)`;
+            if (sP1Raw) sP1Raw.textContent = mult > 1 ? `Score: ${r1.rawScore} × ${mult} (${lobby.currentRoundLabel})` : `Score: ${r1.rawScore} (${lobby.currentRoundLabel})`;
+            if (sP1Pts) sP1Pts.textContent = `+${r1.weightedScore} PTS`;
+            if (sP1Tot) sP1Tot.textContent = `Total So Far: ${p1.totalPoints} PTS`;
+
+            if (sP2Name) sP2Name.textContent = `${p2.username} (${p2.elo} ELO)`;
+            if (sP2Raw) sP2Raw.textContent = mult > 1 ? `Score: ${r2.rawScore} × ${mult} (${lobby.currentRoundLabel})` : `Score: ${r2.rawScore} (${lobby.currentRoundLabel})`;
+            if (sP2Pts) sP2Pts.textContent = `+${r2.weightedScore} PTS`;
+            if (sP2Tot) sP2Tot.textContent = `Total So Far: ${p2.totalPoints} PTS`;
+          }
 
           const nextHint = document.getElementById('duel-summary-next-hint');
           if (nextHint) {
@@ -3624,10 +3941,156 @@
         }
 
         populateDuelFinalResultsModal(lobby) {
+          const is2v2 = lobby.format === '2v2' || (lobby.result && lobby.result.format === '2v2');
+          const isFriendlyMatch = Boolean(lobby.isFriendly || (lobby.result && lobby.result.isFriendly));
+          const bannerEl = document.getElementById('duel-final-banner');
+          if (bannerEl) {
+            bannerEl.textContent = is2v2 ? '👥 2v2 DUEL COMPLETE' : '🏆 DUEL COMPLETE';
+          }
+
+          const roster1 = document.getElementById('duel-final-p1-team-roster');
+          const roster2 = document.getElementById('duel-final-p2-team-roster');
+
+          if (is2v2) {
+            const teamAData = (lobby.result && lobby.result.teamA) || {
+              label: 'Team A',
+              avgElo: 1000,
+              totalPoints: lobby.teamAPoints || 0,
+              players: (lobby.players || []).filter(p => p && p.team !== 'b')
+            };
+            const teamBData = (lobby.result && lobby.result.teamB) || {
+              label: 'Team B',
+              avgElo: 1000,
+              totalPoints: lobby.teamBPoints || 0,
+              players: (lobby.players || []).filter(p => p && p.team === 'b')
+            };
+
+            const winTitle = document.getElementById('duel-final-winner-title');
+            if (winTitle) {
+              if (lobby.result && lobby.result.forfeit && lobby.result.winnerUsername) {
+                const quitName = lobby.result.forfeitedUsername || 'Opponents';
+                winTitle.textContent = isFriendlyMatch
+                  ? `🤝 ${lobby.result.winnerUsername} Win! (${quitName} left)`
+                  : `🏆 ${lobby.result.winnerUsername} Win by Forfeit! (${quitName} disconnected)`;
+              } else if (lobby.result && lobby.result.isDraw) {
+                winTitle.textContent = isFriendlyMatch
+                  ? `🤝 Friendly 2v2 Draw! (${teamAData.totalPoints} - ${teamBData.totalPoints} PTS)`
+                  : `🤝 2v2 Draw Match! (${teamAData.totalPoints} - ${teamBData.totalPoints} PTS)`;
+              } else if (lobby.result && lobby.result.winnerUsername) {
+                winTitle.textContent = isFriendlyMatch
+                  ? `🤝 ${lobby.result.winnerUsername} Win the Friendly 2v2!`
+                  : `🏆 ${lobby.result.winnerUsername} Win the 2v2 Duel!`;
+              } else {
+                const winnerLabel = teamAData.totalPoints >= teamBData.totalPoints
+                  ? `Team A (${teamAData.label})`
+                  : `Team B (${teamBData.label})`;
+                winTitle.textContent = isFriendlyMatch
+                  ? `🤝 ${winnerLabel} Win (Friendly 2v2)!`
+                  : `🏆 ${winnerLabel} Win the 2v2 Duel!`;
+              }
+            }
+
+            const winnerTeam = (lobby.result && lobby.result.winnerTeam) || (
+              teamAData.totalPoints > teamBData.totalPoints ? 'a' : (teamBData.totalPoints > teamAData.totalPoints ? 'b' : 'draw')
+            );
+            const col1 = document.getElementById('duel-final-col-p1');
+            const col2 = document.getElementById('duel-final-col-p2');
+            if (col1) col1.classList.toggle('winner-col', winnerTeam === 'a');
+            if (col2) col2.classList.toggle('winner-col', winnerTeam === 'b');
+
+            const fillTeamCol = (prefix, teamTitle, teamData, rosterEl, teamSide) => {
+              const members = Array.isArray(teamData.players) ? teamData.players : [];
+              const sumRound = (rk) => members.reduce((acc, m) => {
+                const r = (m.rounds && m.rounds[rk]) || {};
+                acc.raw += Number(r.rawScore) || 0;
+                acc.pts += Number(r.weightedScore) || 0;
+                return acc;
+              }, { raw: 0, pts: 0 });
+              const rE = sumRound('easy');
+              const rM = sumRound('medium');
+              const rH = sumRound('hard');
+              const rX = sumRound('extreme');
+              const teamPtsSum = members.reduce((s, m) => s + Math.max(0, Number(m.totalPoints) || 0), 0);
+
+              const nameEl = document.getElementById(`duel-final-${prefix}-name`);
+              const eloEl = document.getElementById(`duel-final-${prefix}-elo`);
+              const easyEl = document.getElementById(`duel-final-${prefix}-easy`);
+              const medEl = document.getElementById(`duel-final-${prefix}-med`);
+              const hardEl = document.getElementById(`duel-final-${prefix}-hard`);
+              const extEl = document.getElementById(`duel-final-${prefix}-extreme`);
+              const totEl = document.getElementById(`duel-final-${prefix}-total`);
+              const coinsRowEl = document.getElementById(`duel-final-${prefix}-coins`);
+
+              if (nameEl) nameEl.textContent = `${teamTitle} (${teamData.label || ''})`;
+              if (eloEl) {
+                if (isFriendlyMatch) {
+                  eloEl.textContent = `🤝 Friendly 2v2 (Avg ${teamData.avgElo || 1000} • ±0 ELO)`;
+                  eloEl.className = 'duel-final-elo-change';
+                } else {
+                  const teamPool = typeof teamData.teamEloDelta === 'number'
+                    ? teamData.teamEloDelta
+                    : members.reduce((s, m) => s + (Number(m.eloDelta) || 0), 0);
+                  const sign = teamPool >= 0 ? `+${teamPool}` : `${teamPool}`;
+                  eloEl.textContent = `👥 Team Pool: ${sign} ELO (Split by Pts)`;
+                  eloEl.className = 'duel-final-elo-change ' + (teamPool > 0 ? 'positive' : (teamPool < 0 ? 'negative' : ''));
+                }
+              }
+              if (easyEl) easyEl.textContent = `${rE.raw} = ${rE.pts} pts`;
+              if (medEl) medEl.textContent = `${rM.raw} × 2 = ${rM.pts} pts`;
+              if (hardEl) hardEl.textContent = `${rH.raw} × 3 = ${rH.pts} pts`;
+              if (extEl) extEl.textContent = `${rX.raw} × 10 = ${rX.pts} pts`;
+              if (totEl) totEl.textContent = `${teamData.totalPoints || 0} PTS`;
+              if (coinsRowEl) {
+                if (isFriendlyMatch) {
+                  coinsRowEl.textContent = '🤝 Friendly (0 Coins)';
+                } else if (winnerTeam === teamSide) {
+                  coinsRowEl.textContent = 'Own Pts × 2 (Per Player ↓)';
+                } else if (winnerTeam === 'draw') {
+                  coinsRowEl.textContent = 'Own Pts × 1 (Per Player ↓)';
+                } else {
+                  coinsRowEl.textContent = 'Own Pts × 0.8 (Per Player ↓)';
+                }
+              }
+
+              if (rosterEl) {
+                rosterEl.style.display = 'flex';
+                rosterEl.innerHTML = members.map(m => {
+                  const d = Number(m.eloDelta) || 0;
+                  const sign = d >= 0 ? `+${d}` : `${d}`;
+                  const eloCls = isFriendlyMatch ? '' : (d > 0 ? 'positive' : (d < 0 ? 'negative' : ''));
+                  const sharePct = typeof m.contributionPct === 'number'
+                    ? m.contributionPct
+                    : (teamPtsSum > 0 ? Math.round(((Number(m.totalPoints) || 0) / teamPtsSum) * 100) : Math.round(100 / Math.max(1, members.length)));
+                  const eloTxt = isFriendlyMatch
+                    ? `±0 2v2 ELO (${m.oldElo || 1000})`
+                    : `${m.oldElo || 1000} → ${m.newElo || m.elo || 1000} (${sign})`;
+                  const cTxt = isFriendlyMatch ? '0 🪙' : `+${Math.max(0, Math.round(Number(m.coinsEarned) || 0))} 🪙`;
+                  return `
+                    <div class="duel-final-teammate-row">
+                      <div class="duel-final-teammate-top">
+                        <span>👤 ${this.escapeHtml(m.username)}</span>
+                        <span>${m.totalPoints || 0} pts (${sharePct}%)</span>
+                      </div>
+                      <div class="duel-final-teammate-meta">
+                        <span class="duel-final-teammate-elo ${eloCls}">👥 ${eloTxt}</span>
+                        <span>${cTxt}</span>
+                      </div>
+                    </div>
+                  `;
+                }).join('');
+              }
+            };
+
+            fillTeamCol('p1', '🔵 Team A', teamAData, roster1, 'a');
+            fillTeamCol('p2', '🔴 Team B', teamBData, roster2, 'b');
+            return;
+          }
+
+          if (roster1) { roster1.style.display = 'none'; roster1.innerHTML = ''; }
+          if (roster2) { roster2.style.display = 'none'; roster2.innerHTML = ''; }
+
           const p1 = (lobby.result && lobby.result.p1) || lobby.players[0] || { username: 'Player 1', oldElo: 1000, newElo: 1000, eloDelta: 0, totalPoints: 0, rounds: { easy: {}, medium: {}, hard: {}, extreme: {} } };
           const p2 = (lobby.result && lobby.result.p2) || lobby.players[1] || { username: 'Player 2', oldElo: 1000, newElo: 1000, eloDelta: 0, totalPoints: 0, rounds: { easy: {}, medium: {}, hard: {}, extreme: {} } };
-
-          const isFriendlyMatch = Boolean(lobby.isFriendly || (lobby.result && lobby.result.isFriendly));
 
           const winTitle = document.getElementById('duel-final-winner-title');
           if (winTitle) {
@@ -3807,8 +4270,10 @@
           this.birdVelocityY = this.getDifficultyParams().flapImpulse;
           this.wingFlapBoost = 1.0;
           this.physicsAccumulator = 0;
+          this._simVisualTimeSec = 0;
+          this._simVisualTimeInitialized = false;
+          this._runStartRafAnchored = false;
           const runNow = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-          this.lastFrameTime = runNow;
           this.runStartWallMs = runNow;
           this.sound.playFlap();
         }
@@ -3969,30 +4434,66 @@
         updateDuelLiveHUD() {
           const lobby = this.activeDuelLobby;
           if (!lobby) return;
-          const { me, opp } = this.getDuelMyAndOppSlots(lobby);
+          const { me, opp, is2v2, myTeamPlayers, oppTeamPlayers } = this.getDuelMyAndOppSlots(lobby);
           const mult = lobby.currentMultiplier || 1;
           const rKey = lobby.currentRound || 'easy';
 
           const totalRnds = lobby.totalRounds || 4;
           const badgeEl = document.getElementById('duel-hud-round-badge');
           if (badgeEl) {
+            const fmtTag = is2v2 ? '👥 2v2 • ' : '';
             const modeTag = lobby.isFriendly ? '🤝 FRIENDLY • ' : '🏆 RANKED • ';
-            badgeEl.textContent = `${modeTag}ROUND ${lobby.currentRoundNumber}/${totalRnds} • ${(lobby.currentRoundLabel || 'EASY').toUpperCase()} (${mult}x)`;
+            badgeEl.textContent = `${fmtTag}${modeTag}ROUND ${lobby.currentRoundNumber}/${totalRnds} • ${(lobby.currentRoundLabel || 'EASY').toUpperCase()} (${mult}x)`;
           }
 
-          const myRaw = this.state === GAME_STATE.PLAYING ? this.score : (me && me.rounds && me.rounds[rKey] ? me.rounds[rKey].rawScore : 0);
-          const myPts = myRaw * mult;
-          const prevRoundsPts = me && me.rounds
+          const prevRoundSum = (p) => (p && p.rounds)
             ? (
-                (rKey !== 'easy' ? (me.rounds.easy?.weightedScore || 0) : 0) +
-                ((rKey === 'hard' || rKey === 'extreme') ? (me.rounds.medium?.weightedScore || 0) : 0) +
-                (rKey === 'extreme' ? (me.rounds.hard?.weightedScore || 0) : 0)
+                (rKey !== 'easy' ? (p.rounds.easy?.weightedScore || 0) : 0) +
+                ((rKey === 'hard' || rKey === 'extreme') ? (p.rounds.medium?.weightedScore || 0) : 0) +
+                (rKey === 'extreme' ? (p.rounds.hard?.weightedScore || 0) : 0)
               )
             : 0;
 
           const p1NameEl = document.getElementById('duel-hud-p1-name');
           const p1ScoreEl = document.getElementById('duel-hud-p1-score');
           const p1TotEl = document.getElementById('duel-hud-p1-total');
+          const p2NameEl = document.getElementById('duel-hud-p2-name');
+          const p2ScoreEl = document.getElementById('duel-hud-p2-score');
+          const p2StatEl = document.getElementById('duel-hud-p2-status');
+
+          if (is2v2) {
+            const getLiveRaw = (p) => {
+              if (!p) return 0;
+              if (p === me && this.state === GAME_STATE.PLAYING) return this.score;
+              const finished = Boolean(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished);
+              if (!finished && p.live && typeof p.live.score === 'number') return p.live.score;
+              return (p.rounds && p.rounds[rKey] && p.rounds[rKey].rawScore) || 0;
+            };
+            const myTeamRoundRaw = myTeamPlayers.reduce((s, p) => s + getLiveRaw(p), 0);
+            const myTeamRoundPts = myTeamRoundRaw * mult;
+            const myTeamTotal = myTeamPlayers.reduce((s, p) => s + prevRoundSum(p) + getLiveRaw(p) * mult, 0);
+            const teammate = myTeamPlayers.find(p => p !== me);
+            const tmStatus = teammate
+              ? ((teammate.rounds && teammate.rounds[rKey] && teammate.rounds[rKey].finished) ? '💥' : '🟢')
+              : '';
+
+            if (p1NameEl) p1NameEl.textContent = `🔵 Team (${myTeamPlayers.map(p => p.username).join(' & ')})`;
+            if (p1ScoreEl) p1ScoreEl.textContent = `${myTeamRoundRaw} (${myTeamRoundPts} pts)${teammate ? ` • Mate ${tmStatus}` : ''}`;
+            if (p1TotEl) p1TotEl.textContent = `Team Total: ${myTeamTotal}`;
+
+            const oppTeamRoundRaw = oppTeamPlayers.reduce((s, p) => s + getLiveRaw(p), 0);
+            const oppTeamRoundPts = oppTeamRoundRaw * mult;
+            const oppFlyingCount = oppTeamPlayers.filter(p => !(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished)).length;
+            if (p2NameEl) p2NameEl.textContent = `🔴 Enemy (${oppTeamPlayers.map(p => p.username).join(' & ')})`;
+            if (p2ScoreEl) p2ScoreEl.textContent = `${oppTeamRoundRaw} (${oppTeamRoundPts} pts)`;
+            if (p2StatEl) p2StatEl.textContent = oppFlyingCount > 0 ? `🟢 ${oppFlyingCount}/${oppTeamPlayers.length} Flying` : '💥 Crashed';
+            return;
+          }
+
+          const myRaw = this.state === GAME_STATE.PLAYING ? this.score : (me && me.rounds && me.rounds[rKey] ? me.rounds[rKey].rawScore : 0);
+          const myPts = myRaw * mult;
+          const prevRoundsPts = prevRoundSum(me);
+
           if (p1NameEl) p1NameEl.textContent = me ? me.username : 'You';
           if (p1ScoreEl) p1ScoreEl.textContent = `${myRaw} (${myPts} pts)`;
           if (p1TotEl) p1TotEl.textContent = `Total: ${prevRoundsPts + myPts}`;
@@ -4001,9 +4502,6 @@
           const oppPts = oppRaw * mult;
           const oppDone = opp && opp.rounds && opp.rounds[rKey] ? opp.rounds[rKey].finished : false;
 
-          const p2NameEl = document.getElementById('duel-hud-p2-name');
-          const p2ScoreEl = document.getElementById('duel-hud-p2-score');
-          const p2StatEl = document.getElementById('duel-hud-p2-status');
           if (p2NameEl) p2NameEl.textContent = opp ? opp.username : 'Opponent';
           if (p2ScoreEl) p2ScoreEl.textContent = `${oppRaw} (${oppPts} pts)`;
           if (p2StatEl) p2StatEl.textContent = oppDone ? '💥 Crashed' : '🟢 Flying';
@@ -4337,19 +4835,46 @@
           if (wlDisplay) {
             wlDisplay.textContent = `${this.myDuelStats.duelWins || 0}W - ${this.myDuelStats.duelLosses || 0}L`;
           }
+          const elo2v2Display = document.getElementById('duel-my-2v2-elo-display');
+          const wl2v2Display = document.getElementById('duel-my-2v2-wl-display');
+          if (elo2v2Display) {
+            elo2v2Display.textContent = String(this.myDuelStats.duel2v2Elo || (this.currentUser && this.currentUser.duel2v2Elo) || 1000);
+          }
+          if (wl2v2Display) {
+            wl2v2Display.textContent = `${this.myDuelStats.duel2v2Wins || 0}W - ${this.myDuelStats.duel2v2Losses || 0}L`;
+          }
 
           const waitingBanner = document.getElementById('duel-waiting-room-banner');
+          const switchTeamBtn = document.getElementById('btn-duel-switch-team');
           if (waitingBanner) {
             if (this.activeDuelLobby && this.activeDuelLobby.status === 'waiting') {
               waitingBanner.style.display = 'flex';
+              const is2v2Wait = this.activeDuelLobby.format === '2v2';
+              const maxP = this.activeDuelLobby.maxPlayers || (is2v2Wait ? 4 : 2);
+              const curP = Array.isArray(this.activeDuelLobby.players) ? this.activeDuelLobby.players.length : 1;
               const wTitle = document.getElementById('duel-waiting-room-title');
+              const wSub = document.getElementById('duel-waiting-room-sub');
               if (wTitle) {
+                const fmtLabel = is2v2Wait ? '👥 2v2' : '⚔️ 1v1';
                 const modeLabel = this.activeDuelLobby.isFriendly ? '🤝 Friendly (0 ELO)' : '🏆 Ranked (ELO)';
                 const lockLabel = this.activeDuelLobby.hasPassword ? ' • 🔒 Password' : '';
-                wTitle.textContent = `[${modeLabel}${lockLabel}] Lobby "${this.activeDuelLobby.name}" — Waiting for Opponent...`;
+                wTitle.textContent = `[${fmtLabel} • ${modeLabel}${lockLabel}] "${this.activeDuelLobby.name}" (${curP}/${maxP})`;
+              }
+              if (wSub) {
+                if (is2v2Wait) {
+                  const tA = (this.activeDuelLobby.players || []).filter(p => p && p.team !== 'b').map(p => p.username).join(', ') || 'Open';
+                  const tB = (this.activeDuelLobby.players || []).filter(p => p && p.team === 'b').map(p => p.username).join(', ') || 'Open';
+                  wSub.textContent = `🔵 Team A: ${tA}  •  🔴 Team B: ${tB} — Starts when 4/4 join!`;
+                } else {
+                  wSub.textContent = 'Match begins with a 3s countdown as soon as Player 2 joins!';
+                }
+              }
+              if (switchTeamBtn) {
+                switchTeamBtn.style.display = is2v2Wait ? 'inline-flex' : 'none';
               }
             } else {
               waitingBanner.style.display = 'none';
+              if (switchTeamBtn) switchTeamBtn.style.display = 'none';
             }
           }
 
@@ -4365,23 +4890,28 @@
               <div class="duels-empty-state">
                 <div class="duels-empty-icon">⚔️</div>
                 <div class="duels-empty-title">No Active Lobbies Right Now</div>
-                <div class="duels-empty-sub">Click <strong>Quick Match</strong> above or open <strong>Create Match</strong> to start a Ranked Duel!</div>
+                <div class="duels-empty-sub">Click <strong>Quick Match</strong> above or open <strong>Create Match</strong> to start a 1v1 or 2v2 Duel!</div>
               </div>
             `;
             return;
           }
+
+          const myUKey = this.getDuelDisplayUsername().toLowerCase();
 
           for (const lobby of this.duelLobbies) {
             const row = document.createElement('div');
             row.className = 'duel-lobby-row';
 
             const isWaiting = lobby.status === 'waiting';
-            const p1 = lobby.players && lobby.players[0] ? lobby.players[0] : null;
-            const p2 = lobby.players && lobby.players[1] ? lobby.players[1] : null;
-            const isMyWaitingLobby = isWaiting && p1 && p1.slotId === this.duelClientId;
+            const is2v2 = lobby.format === '2v2';
+            const maxPlayers = lobby.maxPlayers || (is2v2 ? 4 : 2);
+            const playersArr = Array.isArray(lobby.players) ? lobby.players : [];
+            const p1 = playersArr[0] || null;
+            const p2 = playersArr[1] || null;
+            const isInsideWaitingLobby = isWaiting && playersArr.some(p => p && (p.slotId === this.duelClientId || p.usernameKey === myUKey));
 
             const totalRnds = lobby.totalRounds || 4;
-            let statusText = '🟢 Waiting (1/2)';
+            let statusText = `🟢 Waiting (${playersArr.length}/${maxPlayers})`;
             if (lobby.status === 'countdown') {
               statusText = `⏱️ Starting Round ${lobby.currentRoundNumber}/${totalRnds} (${lobby.currentRoundLabel} ${lobby.currentMultiplier}x)`;
             } else if (lobby.status === 'playing') {
@@ -4400,11 +4930,15 @@
             nameSpan.className = 'duel-lobby-name';
             nameSpan.textContent = lobby.name || 'Duel Lobby';
 
+            const fmtSpan = document.createElement('span');
+            fmtSpan.className = 'duel-format-tag ' + (is2v2 ? 'is-2v2' : 'is-1v1');
+            fmtSpan.textContent = is2v2 ? '👥 2v2' : '⚔️ 1v1';
+
             const modeSpan = document.createElement('span');
             modeSpan.className = 'duel-mode-tag ' + (lobby.isFriendly ? 'friendly' : 'ranked');
             modeSpan.textContent = lobby.isFriendly ? '🤝 Friendly (No ELO)' : '🏆 Ranked (ELO)';
 
-            topLine.append(nameSpan, modeSpan);
+            topLine.append(nameSpan, fmtSpan, modeSpan);
 
             if (lobby.hasPassword) {
               const lockSpan = document.createElement('span');
@@ -4413,9 +4947,13 @@
               topLine.appendChild(lockSpan);
             }
 
-            const myCurrentElo = Number(this.myDuelStats && typeof this.myDuelStats.duelElo === 'number'
-              ? this.myDuelStats.duelElo
-              : (this.currentUser && typeof this.currentUser.duelElo === 'number' ? this.currentUser.duelElo : 1000));
+            const myCurrentElo = is2v2
+              ? Number(this.myDuelStats && typeof this.myDuelStats.duel2v2Elo === 'number'
+                ? this.myDuelStats.duel2v2Elo
+                : (this.currentUser && typeof this.currentUser.duel2v2Elo === 'number' ? this.currentUser.duel2v2Elo : 1000))
+              : Number(this.myDuelStats && typeof this.myDuelStats.duelElo === 'number'
+                ? this.myDuelStats.duelElo
+                : (this.currentUser && typeof this.currentUser.duelElo === 'number' ? this.currentUser.duelElo : 1000));
             const hostElo = p1 && typeof p1.elo === 'number' ? p1.elo : 1000;
             const isEloGapBlocked = Boolean(
               isWaiting &&
@@ -4440,32 +4978,66 @@
             const playersLine = document.createElement('div');
             playersLine.className = 'duel-lobby-players-line';
 
-            const p1Chip = document.createElement('span');
-            p1Chip.className = 'duel-player-elo-chip';
-            p1Chip.innerHTML = `👤 <strong>${this.escapeHtml(p1 ? p1.username : 'Host')}</strong> <span class="elo-tag">🏆 ${p1 ? p1.elo : 1000} ELO</span>` +
-              (!isWaiting && p1 ? ` <span>(${p1.totalPoints || 0} pts)</span>` : '');
-
-            const vsSpan = document.createElement('span');
-            vsSpan.className = 'duel-vs-text';
-            vsSpan.textContent = 'VS';
-
-            const p2Chip = document.createElement('span');
-            if (p2) {
-              p2Chip.className = 'duel-player-elo-chip';
-              p2Chip.innerHTML = `👤 <strong>${this.escapeHtml(p2.username)}</strong> <span class="elo-tag">🏆 ${p2.elo} ELO</span>` +
-                (!isWaiting ? ` <span>(${p2.totalPoints || 0} pts)</span>` : '');
+            if (is2v2) {
+              const teamA = playersArr.filter(p => p && p.team !== 'b');
+              const teamB = playersArr.filter(p => p && p.team === 'b');
+              const buildTeamGroup = (cls, badgeLabel, members, teamTotal) => {
+                const grp = document.createElement('span');
+                grp.className = `duel-team-group ${cls}`;
+                const b = document.createElement('span');
+                b.className = 'duel-team-badge';
+                b.textContent = !isWaiting ? `${badgeLabel} (${teamTotal} pts)` : badgeLabel;
+                grp.appendChild(b);
+                for (let idx = 0; idx < 2; idx++) {
+                  const m = members[idx];
+                  const chip = document.createElement('span');
+                  if (m) {
+                    chip.className = 'duel-player-elo-chip';
+                    chip.innerHTML = `👤 <strong>${this.escapeHtml(m.username)}</strong> <span class="elo-tag">👥 ${m.elo}</span>`;
+                  } else {
+                    chip.className = 'duel-player-elo-chip open-slot';
+                    chip.textContent = '⏳ Open';
+                  }
+                  grp.appendChild(chip);
+                }
+                return grp;
+              };
+              const vsSpan = document.createElement('span');
+              vsSpan.className = 'duel-vs-text';
+              vsSpan.textContent = 'VS';
+              playersLine.append(
+                buildTeamGroup('team-a', '🔵 A', teamA, lobby.teamAPoints || 0),
+                vsSpan,
+                buildTeamGroup('team-b', '🔴 B', teamB, lobby.teamBPoints || 0)
+              );
             } else {
-              p2Chip.className = 'duel-player-elo-chip open-slot';
-              p2Chip.textContent = '⏳ Open Slot (Waiting for Player)';
-            }
+              const p1Chip = document.createElement('span');
+              p1Chip.className = 'duel-player-elo-chip';
+              p1Chip.innerHTML = `👤 <strong>${this.escapeHtml(p1 ? p1.username : 'Host')}</strong> <span class="elo-tag">🏆 ${p1 ? p1.elo : 1000} ELO</span>` +
+                (!isWaiting && p1 ? ` <span>(${p1.totalPoints || 0} pts)</span>` : '');
 
-            playersLine.append(p1Chip, vsSpan, p2Chip);
+              const vsSpan = document.createElement('span');
+              vsSpan.className = 'duel-vs-text';
+              vsSpan.textContent = 'VS';
+
+              const p2Chip = document.createElement('span');
+              if (p2) {
+                p2Chip.className = 'duel-player-elo-chip';
+                p2Chip.innerHTML = `👤 <strong>${this.escapeHtml(p2.username)}</strong> <span class="elo-tag">🏆 ${p2.elo} ELO</span>` +
+                  (!isWaiting ? ` <span>(${p2.totalPoints || 0} pts)</span>` : '');
+              } else {
+                p2Chip.className = 'duel-player-elo-chip open-slot';
+                p2Chip.textContent = '⏳ Open Slot (Waiting for Player)';
+              }
+
+              playersLine.append(p1Chip, vsSpan, p2Chip);
+            }
             infoDiv.append(topLine, playersLine);
 
             const actionsDiv = document.createElement('div');
             actionsDiv.className = 'duel-lobby-actions';
 
-            if (isWaiting && (!lobby.players || lobby.players.length < 2) && !isMyWaitingLobby) {
+            if (isWaiting && playersArr.length < maxPlayers && !isInsideWaitingLobby) {
               const joinBtn = document.createElement('button');
               joinBtn.type = 'button';
               joinBtn.className = 'btn-duel-join-lobby' + (isEloGapBlocked ? ' elo-blocked' : '');
@@ -4473,7 +5045,7 @@
                 joinBtn.textContent = '⛔ >150 ELO Gap';
                 joinBtn.title = `MeDonut enabled the 150 ELO limit. Diff: ${Math.abs(hostElo - myCurrentElo)} ELO.`;
               } else {
-                joinBtn.textContent = lobby.hasPassword ? '🔑 Unlock & Join' : '⚔️ Join';
+                joinBtn.textContent = lobby.hasPassword ? '🔑 Unlock & Join' : (is2v2 ? '👥 Join 2v2' : '⚔️ Join');
               }
               joinBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -4482,14 +5054,14 @@
               actionsDiv.appendChild(joinBtn);
             }
 
-            if (isWaiting && (!lobby.players || lobby.players.length < 2) && isMeDonut) {
+            if (isWaiting && playersArr.length < maxPlayers && isMeDonut) {
               const botBtn = document.createElement('button');
               botBtn.type = 'button';
               botBtn.className = 'btn-duel-bot-action';
-              botBtn.textContent = '🤖 Call Bot';
+              botBtn.textContent = is2v2 ? '🤖 Fill Bots' : '🤖 Call Bot';
               botBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.handleDuelCallBot('join_or_start', lobby.id);
+                this.handleDuelCallBot('join_or_start', lobby.id, is2v2 ? '2v2' : '1v1');
               });
               actionsDiv.appendChild(botBtn);
             }
@@ -4511,16 +5083,21 @@
 
         renderDuelRankedLeaderboard() {
           const isPointsMode = this.currentDuelRankedMode === 'points';
+          const is2v2EloMode = this.currentDuelRankedMode === 'elo_2v2';
           const isMeDonut = this.isMeDonutUser();
           const titleEl = document.getElementById('duel-ranked-title');
           const subEl = document.getElementById('duel-ranked-sub');
           if (titleEl) {
-            titleEl.textContent = isPointsMode ? '🔥 Most Points in 1 Ranked Game' : '🏆 Ranked Elo Leaderboard';
+            titleEl.textContent = isPointsMode
+              ? '🔥 Most Points in 1 Ranked Game'
+              : (is2v2EloMode ? '👥 2v2 Ranked Elo Leaderboard' : '🏆 1v1 Ranked Elo Leaderboard');
           }
           if (subEl) {
             subEl.textContent = isPointsMode
               ? 'Best total points in a single 4-round duel (Easy 1x + Med 2x + Hard 3x + Extreme 10x) • 1 placement per player'
-              : '1 placement per player • Beat higher Elo opponents to gain more rating!';
+              : (is2v2EloMode
+                ? 'Separate 2v2 leaderboard (starts at 1000 ELO) • Team ELO splits by teammate points & coins use your own points!'
+                : '1 placement per player • Beat higher Elo opponents to gain more rating!');
           }
 
           const myPill = document.getElementById('duel-ranked-my-pill');
@@ -4528,6 +5105,9 @@
             if (isPointsMode) {
               const hsRank = this.myDuelStats.highScoreRank ? `Rank #${this.myDuelStats.highScoreRank}` : 'Unranked';
               myPill.textContent = `${hsRank} • 🔥 ${this.myDuelStats.duelBestMatchPoints || 0} PTS`;
+            } else if (is2v2EloMode) {
+              const r2Text = this.myDuelStats.rank2v2 ? `Rank #${this.myDuelStats.rank2v2}` : 'Unranked';
+              myPill.textContent = `${r2Text} • 👥 ${this.myDuelStats.duel2v2Elo || 1000} 2v2 ELO`;
             } else {
               const rText = this.myDuelStats.rank ? `Rank #${this.myDuelStats.rank}` : 'Unranked';
               myPill.textContent = `${rText} • 🏆 ${this.myDuelStats.duelElo || 1000} ELO`;
@@ -4688,12 +5268,13 @@
             return;
           }
 
-          if (!Array.isArray(this.duelRankedLeaderboard) || this.duelRankedLeaderboard.length === 0) {
-            listEl.innerHTML = '<div class="lb-empty">No ranked players found yet.</div>';
+          const lbEntries = is2v2EloMode ? this.duel2v2RankedLeaderboard : this.duelRankedLeaderboard;
+          if (!Array.isArray(lbEntries) || lbEntries.length === 0) {
+            listEl.innerHTML = `<div class="lb-empty">No ${is2v2EloMode ? '2v2 ' : ''}ranked players found yet.</div>`;
             return;
           }
 
-          for (const entry of this.duelRankedLeaderboard) {
+          for (const entry of lbEntries) {
             const row = document.createElement('div');
             const isMe = entry.username.toLowerCase() === myUKey;
             row.className = 'duel-ranked-row' + (isMe ? ' is-me' : '');
@@ -4720,13 +5301,19 @@
             const rightDiv = document.createElement('div');
             rightDiv.className = 'duel-ranked-right';
 
+            const winsVal = is2v2EloMode ? (entry.duel2v2Wins || 0) : (entry.duelWins || 0);
+            const lossesVal = is2v2EloMode ? (entry.duel2v2Losses || 0) : (entry.duelLosses || 0);
+            const eloVal = is2v2EloMode
+              ? (typeof entry.duel2v2Elo === 'number' ? entry.duel2v2Elo : 1000)
+              : (typeof entry.duelElo === 'number' ? entry.duelElo : 1000);
+
             const wlSpan = document.createElement('span');
             wlSpan.className = 'duel-ranked-wl';
-            wlSpan.textContent = `${entry.duelWins || 0}W - ${entry.duelLosses || 0}L`;
+            wlSpan.textContent = `${winsVal}W - ${lossesVal}L`;
 
             const eloSpan = document.createElement('span');
             eloSpan.className = 'duel-ranked-elo-badge';
-            eloSpan.textContent = `🏆 ${entry.duelElo} ELO`;
+            eloSpan.textContent = is2v2EloMode ? `👥 ${eloVal} ELO` : `🏆 ${eloVal} ELO`;
 
             rightDiv.append(wlSpan, eloSpan);
 
@@ -4739,14 +5326,14 @@
               eloInp.min = '0';
               eloInp.step = '10';
               eloInp.className = 'duel-elo-admin-input';
-              eloInp.value = String(entry.duelElo || 1000);
-              eloInp.title = `Change ${entry.username}'s Ranked Elo`;
+              eloInp.value = String(eloVal);
+              eloInp.title = `Change ${entry.username}'s ${is2v2EloMode ? '2v2 ' : '1v1 '}Ranked Elo`;
               eloInp.addEventListener('click', (e) => e.stopPropagation());
               eloInp.addEventListener('keydown', (e) => {
                 e.stopPropagation();
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  this.handleDuelAdminSetElo(entry.username, eloInp.value);
+                  this.handleDuelAdminSetElo(entry.username, eloInp.value, is2v2EloMode ? '2v2' : '1v1');
                   eloInp.blur();
                 }
               });
@@ -4757,7 +5344,7 @@
               saveBtn.textContent = '💾 Elo';
               saveBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.handleDuelAdminSetElo(entry.username, eloInp.value);
+                this.handleDuelAdminSetElo(entry.username, eloInp.value, is2v2EloMode ? '2v2' : '1v1');
               });
 
               editWrap.append(eloInp, saveBtn);
@@ -5195,22 +5782,32 @@
           const lobbyNameEl = document.getElementById('duel-spec-lobby-name');
           if (lobbyNameEl) lobbyNameEl.textContent = lobby.name || 'Duel Match';
 
+          const is2v2Spec = lobby.format === '2v2';
+          const maxP = lobby.maxPlayers || (is2v2Spec ? 4 : 2);
           const roundPillEl = document.getElementById('duel-spec-round-pill');
           if (roundPillEl) {
             if (lobby.status === 'waiting') {
-              roundPillEl.textContent = 'Waiting for Challenger (1/2)';
+              roundPillEl.textContent = `Waiting for Players (${(lobby.players || []).length}/${maxP})`;
             } else if (lobby.status === 'finished') {
               roundPillEl.textContent = 'Match Complete';
             } else {
-              roundPillEl.textContent = `Round ${lobby.currentRoundNumber}/${lobby.totalRounds || 4}: ${lobby.currentRoundLabel} (${lobby.currentMultiplier}x)`;
+              roundPillEl.textContent = `${is2v2Spec ? '👥 2v2 • ' : ''}Round ${lobby.currentRoundNumber}/${lobby.totalRounds || 4}: ${lobby.currentRoundLabel} (${lobby.currentMultiplier}x)`;
             }
           }
 
-          const p1 = lobby.players && lobby.players[0] ? lobby.players[0] : null;
-          const p2 = lobby.players && lobby.players[1] ? lobby.players[1] : null;
+          const playersList = Array.isArray(lobby.players) ? lobby.players : [];
+          const pickTeamSpecPlayer = (teamMembers) => {
+            if (!teamMembers.length) return null;
+            const liveOne = teamMembers.find(p => p && !(p.rounds && p.rounds[rKey] && p.rounds[rKey].finished) && (!p.live || p.live.alive !== false));
+            return liveOne || teamMembers[0];
+          };
+          const teamA = is2v2Spec ? playersList.filter(p => p && p.team !== 'b') : (playersList[0] ? [playersList[0]] : []);
+          const teamB = is2v2Spec ? playersList.filter(p => p && p.team === 'b') : (playersList[1] ? [playersList[1]] : []);
+          const p1 = is2v2Spec ? pickTeamSpecPlayer(teamA) : (playersList[0] || null);
+          const p2 = is2v2Spec ? pickTeamSpecPlayer(teamB) : (playersList[1] || null);
           const mult = lobby.currentMultiplier || 1;
 
-          const updateSpecCard = (prefix, p, simTarget) => {
+          const updateSpecCard = (prefix, p, simTarget, teamMembers = []) => {
             const nameEl = document.getElementById(`duel-spec-${prefix}-name`);
             const eloEl = document.getElementById(`duel-spec-${prefix}-elo`);
             const rScoreEl = document.getElementById(`duel-spec-${prefix}-round-score`);
@@ -5233,10 +5830,20 @@
             const rawScore = (lobby.status === 'playing' && p.live) ? p.live.score : rObj.rawScore;
             const ptsScore = rawScore * mult;
 
-            if (nameEl) nameEl.textContent = p.username;
-            if (eloEl) eloEl.textContent = `🏆 ${p.elo || 1000}`;
-            if (rScoreEl) rScoreEl.textContent = `${rawScore} (${ptsScore})`;
-            if (totEl) totEl.textContent = `${p.totalPoints || 0} PTS`;
+            if (is2v2Spec) {
+              const teamName = prefix === 'p1' ? '🔵 Team A' : '🔴 Team B';
+              const teamTotal = teamMembers.reduce((s, m) => s + (m.totalPoints || 0), 0);
+              const avgElo = Math.round(teamMembers.reduce((s, m) => s + (m.elo || 1000), 0) / Math.max(1, teamMembers.length));
+              if (nameEl) nameEl.textContent = `${teamName}: ${p.username}`;
+              if (eloEl) eloEl.textContent = `👥 Avg ${avgElo}`;
+              if (rScoreEl) rScoreEl.textContent = `${rawScore} (${ptsScore})`;
+              if (totEl) totEl.textContent = `${teamTotal} PTS`;
+            } else {
+              if (nameEl) nameEl.textContent = p.username;
+              if (eloEl) eloEl.textContent = `🏆 ${p.elo || 1000}`;
+              if (rScoreEl) rScoreEl.textContent = `${rawScore} (${ptsScore})`;
+              if (totEl) totEl.textContent = `${p.totalPoints || 0} PTS`;
+            }
 
             if (statEl) {
               if (lobby.status === 'waiting') {
@@ -5254,14 +5861,20 @@
             this.pushSpectatorSnapshot(simTarget, p, lobby.status, rObj.finished);
           };
 
-          updateSpecCard('p1', p1, this.duelSpecSim.p1);
-          updateSpecCard('p2', p2, this.duelSpecSim.p2);
+          updateSpecCard('p1', p1, this.duelSpecSim.p1, teamA);
+          updateSpecCard('p2', p2, this.duelSpecSim.p2, teamB);
 
           if (lobby.status === 'countdown') {
             this.duelCountdownTargetMs = Date.now() + (lobby.countdownRemainingMs || 1500);
             const matchupEl = document.getElementById('duel-countdown-matchup');
             if (matchupEl) {
-              matchupEl.textContent = `${p1 ? p1.username : 'P1'} (${p1 ? p1.elo : 1000} ELO) ⚔️ ${p2 ? p2.username : 'P2'} (${p2 ? p2.elo : 1000} ELO)`;
+              if (is2v2Spec) {
+                const aTxt = teamA.map(m => `${m.username} (${m.elo})`).join(' & ') || 'Team A';
+                const bTxt = teamB.map(m => `${m.username} (${m.elo})`).join(' & ') || 'Team B';
+                matchupEl.textContent = `🔵 ${aTxt} ⚔️ 🔴 ${bTxt}`;
+              } else {
+                matchupEl.textContent = `${p1 ? p1.username : 'P1'} (${p1 ? p1.elo : 1000} ELO) ⚔️ ${p2 ? p2.username : 'P2'} (${p2 ? p2.elo : 1000} ELO)`;
+              }
             }
             const roundTagEl = document.getElementById('duel-countdown-round-tag');
             if (roundTagEl) {

@@ -4502,9 +4502,15 @@ class FlappyBird3DModels {
             const gapCenterY = previewCenters[idx];
             const bottomTopY = gapCenterY - gapSize * 0.5;
             const topBottomY = gapCenterY + gapSize * 0.5;
-            const pipeGroup = new THREE.Group();
+            const pipeGroup = (this.pipePool && this.pipePool.length > 0)
+              ? this.pipePool.pop()
+              : new THREE.Group();
+            pipeGroup.visible = true;
             pipeGroup.position.set(x, 0, 0);
-            this.scene.add(pipeGroup);
+            pipeGroup.rotation.set(0, 0, 0);
+            if (pipeGroup.parent !== this.scene) {
+              this.scene.add(pipeGroup);
+            }
 
             const pipeObj = {
               group: pipeGroup,
@@ -4521,7 +4527,7 @@ class FlappyBird3DModels {
           });
         }
 
-        spawnPipePair(spawnX = CONFIG.pipeSpawnX) {
+        spawnPipePair(spawnX = CONFIG.pipeSpawnX, prevOffsetX = 0) {
           const diffParams = this.getDifficultyParams();
           const activeDiff = this.getActiveDifficulty();
           let pipeGap = diffParams.pipeGap;
@@ -4545,14 +4551,17 @@ class FlappyBird3DModels {
           const pipeGroup = (this.pipePool && this.pipePool.length > 0)
             ? this.pipePool.pop()
             : new THREE.Group();
+          pipeGroup.visible = true;
           pipeGroup.position.set(spawnX, 0, 0);
           pipeGroup.rotation.set(0, 0, 0);
-          this.scene.add(pipeGroup);
+          if (pipeGroup.parent !== this.scene) {
+            this.scene.add(pipeGroup);
+          }
 
           const pipeObj = {
             group: pipeGroup,
             x: spawnX,
-            prevX: spawnX,
+            prevX: spawnX + (Number(prevOffsetX) || 0),
             gapCenterY,
             gapSize: pipeGap,
             bottomTopY,
@@ -4563,29 +4572,88 @@ class FlappyBird3DModels {
           this.pipes.push(pipeObj);
         }
 
+        updatePipeColumnHeight(col, totalHeight, isBottom) {
+          if (!col || !col._pipeParts) return;
+          const capH = CONFIG.pipeCapHeight;
+          const shaftH = Math.max(0.2, totalHeight - capH);
+          const dir = isBottom ? -1 : 1;
+          const shaftCenterY = dir * (capH + shaftH * 0.5);
+          const parts = col._pipeParts;
+
+          if (parts.shaft) {
+            parts.shaft.scale.set(1, shaftH, 1);
+            parts.shaft.position.y = shaftCenterY;
+          }
+          if (parts.rails && parts.rails.length > 0) {
+            const showRails = shaftH > 0.6;
+            for (let i = 0; i < parts.rails.length; i++) {
+              const rail = parts.rails[i];
+              rail.visible = showRails;
+              if (showRails) {
+                rail.scale.set(1, shaftH, 1);
+                rail.position.y = shaftCenterY;
+              }
+            }
+          }
+          if (parts.bands && parts.bands.length > 0) {
+            const showBands = shaftH > 1.6;
+            const maxBands = showBands ? Math.min(parts.bands.length, Math.floor(shaftH / 1.8)) : 0;
+            for (let i = 0; i < parts.bands.length; i++) {
+              const b = i + 1;
+              const distFromGap = capH + b * 1.75;
+              const band = parts.bands[i];
+              band.visible = (b <= maxBands) && (distFromGap < totalHeight - 0.3);
+            }
+          }
+        }
+
         rebuildPipePairVisuals(pipeObj) {
           const group = pipeObj.group;
+          const assets = this.activePipeAssets || this.getOrCreatePipeSkinAssets(PIPE_SKINS[0]);
+          const activeSkinId = (assets && assets.pipeSkin && assets.pipeSkin.id) ? assets.pipeSkin.id : 'classic_pipe';
+
+          const bottomHeight = Math.max(0.8, pipeObj.bottomTopY - CONFIG.groundY);
+          const topMaxY = 24.0;
+          const topHeight = Math.max(1.0, topMaxY - pipeObj.topBottomY);
+
+          // Zero-allocation fast path: recycle pooled meshes in-place (eliminates high-speed pipe spawn stutters & GC!)
+          const cache = group._pipeCache;
+          if (cache && cache.skinId === activeSkinId && cache.bottomPipe && cache.topPipe) {
+            cache.bottomPipe.position.y = pipeObj.bottomTopY;
+            this.updatePipeColumnHeight(cache.bottomPipe, bottomHeight, true);
+            cache.topPipe.position.y = pipeObj.topBottomY;
+            this.updatePipeColumnHeight(cache.topPipe, topHeight, false);
+            pipeObj.animatedRings = cache.animatedRings;
+            return;
+          }
+
           while (group.children.length > 0) {
             group.remove(group.children[0]);
           }
-          pipeObj.animatedRings = [];
+          const animatedRings = [];
+          pipeObj.animatedRings = animatedRings;
 
-          const bottomHeight = Math.max(0.8, pipeObj.bottomTopY - CONFIG.groundY);
-          const bottomPipe = this.buildSinglePipeColumn(bottomHeight, true, pipeObj.animatedRings);
-          bottomPipe.position.y = CONFIG.groundY;
+          const bottomPipe = this.buildSinglePipeColumn(bottomHeight, true, animatedRings);
+          bottomPipe.position.y = pipeObj.bottomTopY;
           group.add(bottomPipe);
 
-          const topMaxY = 24.0;
-          const topHeight = Math.max(1.0, topMaxY - pipeObj.topBottomY);
-          const topPipe = this.buildSinglePipeColumn(topHeight, false, pipeObj.animatedRings);
+          const topPipe = this.buildSinglePipeColumn(topHeight, false, animatedRings);
           topPipe.position.y = pipeObj.topBottomY;
           group.add(topPipe);
+
+          group._pipeCache = {
+            skinId: activeSkinId,
+            bottomPipe,
+            topPipe,
+            animatedRings
+          };
         }
 
         buildSinglePipeColumn(totalHeight, isBottom, animatedRingsOut) {
           const container = new THREE.Group();
           const capH = CONFIG.pipeCapHeight;
           const shaftH = Math.max(0.2, totalHeight - capH);
+          const dir = isBottom ? -1 : 1;
 
           const assets = this.activePipeAssets || this.getOrCreatePipeSkinAssets(PIPE_SKINS[0]);
           const bodyMat = assets.bodyMat;
@@ -4593,50 +4661,39 @@ class FlappyBird3DModels {
           const coreMat = assets.coreMat || this.materials.pipeInside;
           const trimStyle = assets.pipeSkin.trimStyle;
 
+          const capCenterY = dir * (capH * 0.5);
+          const shaftCenterY = dir * (capH + shaftH * 0.5);
+
           const shaft = new THREE.Mesh(this.sharedGeo.pipeUnitCylinder, bodyMat);
           shaft.scale.set(1, shaftH, 1);
+          shaft.position.y = shaftCenterY;
           shaft.castShadow = true;
           shaft.receiveShadow = true;
 
           const cap = new THREE.Mesh(this.sharedGeo.pipeCapCylinder, bodyMat);
+          cap.position.y = capCenterY;
           cap.castShadow = true;
           cap.receiveShadow = true;
 
           const hole = new THREE.Mesh(this.sharedGeo.pipeHoleCylinder, coreMat);
+          hole.position.y = dir * 0.02;
           const aoRing = new THREE.Mesh(this.sharedGeo.pipeAOCylinder, this.materials.pipeAO);
-
-          const capCenterY = isBottom ? (totalHeight - capH * 0.5) : (capH * 0.5);
-          const shaftCenterY = isBottom ? (shaftH * 0.5) : (capH + shaftH * 0.5);
-
-          if (isBottom) {
-            shaft.position.y = shaftCenterY;
-            cap.position.y = capCenterY;
-            hole.position.y = totalHeight - 0.02;
-            aoRing.position.y = totalHeight - capH - 0.1;
-          } else {
-            cap.position.y = capCenterY;
-            shaft.position.y = shaftCenterY;
-            hole.position.y = 0.02;
-            aoRing.position.y = capH + 0.1;
-          }
+          aoRing.position.y = dir * (capH + 0.1);
 
           container.add(shaft, cap, hole, aoRing);
 
-          // Full-shaft 3D structural bands & vertical energy rails for non-basic pipe skins!
-          if (trimStyle !== 'none' && shaftH > 1.6) {
-            const bandCount = Math.min(6, Math.floor(shaftH / 1.8));
-            for (let b = 1; b <= bandCount; b++) {
-              const bandY = isBottom
-                ? (totalHeight - capH - b * 1.75)
-                : (capH + b * 1.75);
-              if (bandY > 0.3 && bandY < totalHeight - 0.3) {
-                const shaftBand = new THREE.Mesh(this.sharedGeo.pipeShaftBandTorus, trimMat);
-                shaftBand.position.y = bandY;
-                container.add(shaftBand);
-              }
+          // Pre-allocate up to 6 reusable shaft bands & 4 reusable vertical rails for zero-GC height updates
+          const bands = [];
+          if (trimStyle !== 'none') {
+            for (let b = 1; b <= 6; b++) {
+              const shaftBand = new THREE.Mesh(this.sharedGeo.pipeShaftBandTorus, trimMat);
+              shaftBand.position.y = dir * (capH + b * 1.75);
+              container.add(shaftBand);
+              bands.push(shaftBand);
             }
           }
 
+          const rails = [];
           const hasVerticalRails = (
             trimStyle === 'neon_rings' ||
             trimStyle === 'halos' ||
@@ -4645,7 +4702,7 @@ class FlappyBird3DModels {
             trimStyle === 'nature_vines' ||
             trimStyle === 'clockwork_gears'
           );
-          if (hasVerticalRails && shaftH > 0.6) {
+          if (hasVerticalRails) {
             for (let r = 0; r < 4; r++) {
               const a = (r / 4) * Math.PI * 2 + Math.PI / 4;
               const rail = new THREE.Mesh(this.sharedGeo.pipeStrutBar, trimMat);
@@ -4656,8 +4713,12 @@ class FlappyBird3DModels {
                 Math.sin(a) * (CONFIG.pipeRadius + 0.03)
               );
               container.add(rail);
+              rails.push(rail);
             }
           }
+
+          container._pipeParts = { shaft, bands, rails };
+          this.updatePipeColumnHeight(container, totalHeight, isBottom);
 
           // Add 3D Structural Pipe Cap Trim based on the equipped Pipe Skin!
           if (trimStyle === 'classic_rim') {
@@ -5534,7 +5595,6 @@ class FlappyBird3DModels {
               this._bgVideoFrameIdx = ((this._bgVideoFrameIdx || 0) + 1) % this._bgVideoTextures.length;
               const nextTex = this._bgVideoTextures[this._bgVideoFrameIdx];
               if (nextTex) {
-                this.applyCoverAspectToBgTexture(nextTex);
                 this.scene.background = nextTex;
               }
             }
@@ -5542,7 +5602,7 @@ class FlappyBird3DModels {
           }
 
           if (bg.animated && this._activeBgCanvas && typeof createBackgroundTexture === 'function') {
-            const redrawInterval = (this._autoPerfTier || 0) >= 2 ? 220 : ((this.state === GAME_STATE.PLAYING) ? 115 : 85);
+            const redrawInterval = (this._autoPerfTier || 0) >= 2 ? 260 : ((this.state === GAME_STATE.PLAYING) ? 160 : 90);
             if (!this._lastBgAnimRedrawAt || (nowMs - this._lastBgAnimRedrawAt >= redrawInterval)) {
               this._lastBgAnimRedrawAt = nowMs;
               const tex = createBackgroundTexture(bg, this._activeBgCanvas, this.elapsedTime || 0);

@@ -10,7 +10,7 @@
  *      has extra runs/records).
  *   3. Safely MERGES all recovered players, best records, verified runs,
  *      unlocked backgrounds, granted skins, quest skins, coins, and duels
- *      into your new Cloudflare server (https://3d-flappy-bird.arthurskjold.workers.dev)
+ *      into your new Cloudflare server (https://3d-flappy-bird.play-online.workers.dev)
  *      via POST /api/database/import (mode: "merge" — never deletes existing data!).
  *   4. Syncs the final unified Cloudflare database back to local data/db.json,
  *      data/seed-db.json, and src/config/default-db-template.json.
@@ -27,7 +27,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 const OLD_RENDER_URL = String(process.env.OLD_RENDER_URL || process.env.RENDER_URL || 'https://threed-flappy-bird.onrender.com').trim().replace(/\/+$/, '');
-const NEW_CF_URL = String(process.env.LIVE_SERVER_URL || process.env.CLOUDFLARE_URL || 'https://3d-flappy-bird.arthurskjold.workers.dev').trim().replace(/\/+$/, '');
+const NEW_CF_URL = String(process.env.LIVE_SERVER_URL || process.env.CLOUDFLARE_URL || 'https://3d-flappy-bird.play-online.workers.dev').trim().replace(/\/+$/, '');
 const ADMIN_USER = process.env.ADMIN_USER || 'MeDonut';
 const ADMIN_PASS = process.env.ADMIN_PASS || 'JohnPork';
 
@@ -88,7 +88,7 @@ async function loginAdmin(baseUrl, label, timeoutMs = 90000) {
   const res = await httpRequest(`${baseUrl}/api/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS })
+    body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS, lite: true })
   }, timeoutMs);
   if (res.status !== 200) {
     throw new Error(`${label} login failed (HTTP ${res.status}): ${res.body.slice(0, 300)}`);

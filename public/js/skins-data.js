@@ -1838,12 +1838,12 @@
         {
           id: 'case_ultimate',
           name: 'Ultimate Custom Case',
-          subtitle: 'Animated pro patterns + 0.4% Picture Upload & 0.1% 30-FPS Video!',
+          subtitle: 'Animated pro patterns + 1.0% Picture Upload & 0.1% 30-FPS Video!',
           price: 1000,
           emoji: '🌌',
           accent: '#f59e0b',
           badge: 'ULTIMATE CRATE • 1000 🪙',
-          oddsSummary: '99.5% Animated Patterns • 0.4% Picture Upload • 0.1% 30-FPS Video Upload'
+          oddsSummary: '98.9% Animated Patterns • 1.0% Picture Upload • 0.1% 30-FPS Video Upload'
         }
       ]);
 
@@ -2363,12 +2363,12 @@
           kind: 'bg',
           rarity: 'LEGENDARY',
           caseId: 'case_ultimate',
-          weight: 155,
-          dropPct: 15.5,
+          weight: 149,
+          dropPct: 14.9,
           desc: 'Shifting iridescent crystal facets with rainbow prism reflections.',
           reqScore: 1,
           reqMode: 'case',
-          reqText: '1000 🪙 Ultimate Case (15.5%)',
+          reqText: '1000 🪙 Ultimate Case (14.9%)',
           colors: ['#1e1b4b', '#ec4899', '#38bdf8'],
           pattern: 'prism',
           bgHex: 0x1e1b4b,
@@ -2383,13 +2383,13 @@
           kind: 'bg',
           rarity: 'MYTHIC',
           caseId: 'case_ultimate',
-          weight: 4,
-          dropPct: 0.4,
+          weight: 10,
+          dropPct: 1,
           specialType: 'custom_image',
-          desc: '0.4% Ultra-Rare Unlock! Upload any picture from your device to use as your 3D background!',
+          desc: '1.0% Rare Unlock! Upload any picture from your device to use as your 3D background!',
           reqScore: 1,
           reqMode: 'case',
-          reqText: '1000 🪙 Ultimate Case (0.4% Ultra-Rare)',
+          reqText: '1000 🪙 Ultimate Case (1.0% Rare)',
           colors: ['#f59e0b', '#ec4899', '#38bdf8'],
           pattern: 'custom_image',
           bgHex: 0x0f172a,

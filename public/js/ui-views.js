@@ -1971,8 +1971,10 @@ class FlappyBirdUIAndProgression {
               return sp;
             };
             duelSumEl.append(
-              mkPill(`🏆 ${dStats.duelElo ?? 1000} ELO`, 'public-duel-pill elo'),
+              mkPill(`🏆 ${dStats.duelElo ?? 1000} 1v1 ELO`, 'public-duel-pill elo'),
               mkPill(`⚔️ ${dStats.duelWins || 0}W - ${dStats.duelLosses || 0}L${(dStats.duelDraws || 0) > 0 ? ` - ${dStats.duelDraws}D` : ''}`),
+              mkPill(`👥 ${dStats.duel2v2Elo ?? 1000} 2v2 ELO`, 'public-duel-pill elo'),
+              mkPill(`👥 ${dStats.duel2v2Wins || 0}W - ${dStats.duel2v2Losses || 0}L${(dStats.duel2v2Draws || 0) > 0 ? ` - ${dStats.duel2v2Draws}D` : ''}`),
               mkPill(`🔥 Best: ${dStats.duelBestMatchPoints || 0} pts`)
             );
           }
@@ -3440,7 +3442,7 @@ class FlappyBirdUIAndProgression {
                     : (item.reqMode === 'leaderboard'
                       ? `<span class="mode-tag mode-leaderboard">🏆 ${String(item.lbTimeframe || 'ALL').toUpperCase()} #${item.lbRank || 1}</span>`
                       : (item.reqMode === 'case'
-                        ? `<span class="mode-tag mode-pokemon">${item.dropPct <= 0.1 ? '🎬 0.1% JACKPOT' : (item.dropPct <= 0.5 ? '🖼️ 0.4% ULTRA-RARE' : (item.dropPct <= 1 ? '🎨 1% RARE DROP' : '📦 CASE DROP'))}</span>`
+                        ? `<span class="mode-tag mode-pokemon">${item.dropPct <= 0.1 ? '🎬 0.1% JACKPOT' : (item.id === 'bg_custom_image' ? '🖼️ 1% RARE DROP' : (item.dropPct <= 1 ? '🎨 1% RARE DROP' : '📦 CASE DROP'))}</span>`
                         : ''))))));
 
           const unitLabel = item.reqMode === 'case'
@@ -3522,7 +3524,7 @@ class FlappyBirdUIAndProgression {
             } else {
               customMediaHtml = `
                 <div class="bg-upload-panel">
-                  <span class="bg-upload-status">🔒 ${unlocked ? 'Log in to upload your custom background media.' : `Unlock via the 1000 🪙 Case (${isVideo ? '0.1%' : '0.4%'}) in Duel Coins Shop to upload!`}</span>
+                  <span class="bg-upload-status">🔒 ${unlocked ? 'Log in to upload your custom background media.' : `Unlock via the 1000 🪙 Case (${isVideo ? '0.1%' : '1.0%'}) in Duel Coins Shop to upload!`}</span>
                 </div>
               `;
             }
@@ -3702,11 +3704,9 @@ class FlappyBirdUIAndProgression {
               ? '🎨 1%/2.5% DRAW'
               : (item.dropPct <= 0.1
                 ? '🎬 0.1% JACKPOT'
-                : (item.dropPct <= 0.5
-                  ? '🖼️ 0.4% RARE'
-                  : (item.dropPct <= 1
-                    ? '🖼️ 1% RARE'
-                    : (item.caseId === 'case_basic' ? '🎨 250 CASE' : (item.caseId === 'case_pattern' ? '🧩 500 CASE' : '🌌 1000 CASE')))));
+                : (item.dropPct <= 1
+                  ? '🖼️ 1% RARE'
+                  : (item.caseId === 'case_basic' ? '🎨 250 CASE' : (item.caseId === 'case_pattern' ? '🧩 500 CASE' : '🌌 1000 CASE'))));
             metaRow.appendChild(caseTag);
           } else if (item.reqMode === 'leaderboard') {
             const lbTag = document.createElement('span');
@@ -4569,6 +4569,13 @@ class FlappyBirdUIAndProgression {
 
           const st = this._drawStudio;
           if (st && st.ctx && st.canvas) {
+            if (typeof st.fitCanvasFrame === 'function') {
+              st.fitCanvasFrame();
+              requestAnimationFrame(() => {
+                st.fitCanvasFrame();
+                if (typeof st.renderMountainGuide === 'function') st.renderMountainGuide();
+              });
+            }
             const savedSrc = (this.currentUser && this.currentUser.customBackgroundDrawing) || this._localCustomDrawingDataUrl;
             if (savedSrc && st.loadedSrc !== savedSrc) {
               const img = new Image();
@@ -4601,13 +4608,17 @@ class FlappyBirdUIAndProgression {
 
         initBackgroundDrawStudio() {
           const modal = document.getElementById('bg-draw-studio-modal');
+          const stageEl = document.getElementById('draw-canvas-stage');
+          const frameEl = document.getElementById('draw-canvas-frame');
           const canvas = document.getElementById('bg-draw-main-canvas');
           const previewCanvas = document.getElementById('bg-draw-preview-canvas');
+          const guideCanvas = document.getElementById('bg-draw-guide-canvas');
           if (!modal || !canvas || !previewCanvas) return;
           this._drawStudioInitialized = true;
 
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           const pCtx = previewCanvas.getContext('2d');
+          const gCtx = guideCanvas ? guideCanvas.getContext('2d') : null;
           const statusEl = document.getElementById('draw-studio-status');
           const colorPicker = document.getElementById('draw-color-picker');
           const colorHexLabel = document.getElementById('draw-color-hex');
@@ -4617,17 +4628,27 @@ class FlappyBirdUIAndProgression {
           const opacityVal = document.getElementById('draw-opacity-val');
           const symSelect = document.getElementById('draw-symmetry-select');
           const presetSelect = document.getElementById('draw-preset-select');
+          const mountainGuideBtn = document.getElementById('btn-draw-mountain-guide');
+
+          let initialGuideOn = true;
+          try {
+            const savedGuide = localStorage.getItem('flappy3d_draw_mountain_guide');
+            if (savedGuide === '0' || savedGuide === 'false') initialGuideOn = false;
+          } catch (_) {}
 
           const st = {
             canvas,
             previewCanvas,
+            guideCanvas,
             ctx,
             pCtx,
+            gCtx,
             tool: 'brush',
             color: '#38bdf8',
             size: 16,
             opacity: 1.0,
             symmetry: 'none',
+            showMountainGuide: initialGuideOn,
             rainbowHue: 0,
             drawing: false,
             startX: 0,
@@ -4638,6 +4659,248 @@ class FlappyBirdUIAndProgression {
             history: [],
             historyIndex: -1,
             setStatus: (msg) => { if (statusEl) statusEl.textContent = msg; },
+            fitCanvasFrame: () => {
+              if (!stageEl || !frameEl) return;
+              const cs = window.getComputedStyle ? window.getComputedStyle(stageEl) : null;
+              const padX = cs ? ((parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)) : 24;
+              const padY = cs ? ((parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)) : 16;
+              const availW = Math.max(160, stageEl.clientWidth - padX);
+              const availH = Math.max(90, stageEl.clientHeight - padY);
+              const scale = Math.min(availW / 16, availH / 9);
+              const fitW = Math.max(160, Math.floor(scale * 16));
+              const fitH = Math.max(90, Math.floor(scale * 9));
+              frameEl.style.width = `${fitW}px`;
+              frameEl.style.height = `${fitH}px`;
+            },
+            renderMountainGuide: () => {
+              if (!gCtx || !guideCanvas) return;
+              const W = guideCanvas.width;
+              const H = guideCanvas.height;
+              gCtx.clearRect(0, 0, W, H);
+              if (!st.showMountainGuide) return;
+
+              // Exact cover-aspect texture mapping matching models-3d.js applyCoverAspectToBgTexture()
+              const imgAspect = W / H;
+              const viewW = Math.max(1, window.innerWidth || 1920);
+              const viewH = Math.max(1, window.innerHeight || 1080);
+              const viewAspect = viewW / viewH;
+              let rx = 1, ry = 1, ox = 0, oy = 0;
+              if (imgAspect > viewAspect) {
+                rx = viewAspect / imgAspect;
+                ox = (1 - rx) * 0.5;
+              } else {
+                ry = imgAspect / viewAspect;
+                oy = (1 - ry) * 0.5;
+              }
+
+              // Visible screen rectangle inside the 1920x1080 drawing canvas
+              const visLeft = ox * W;
+              const visRight = (ox + rx) * W;
+              const visTop = (1 - (oy + ry)) * H;
+              const visBottom = (1 - oy) * H;
+              const visW = Math.max(1, visRight - visLeft);
+              const visH = Math.max(1, visBottom - visTop);
+
+              // Project a 3D world point (wx, wy, wz) through the live Three.js camera onto exact canvas pixels
+              const cam = this.camera;
+              if (cam && typeof cam.updateMatrixWorld === 'function') {
+                cam.updateMatrixWorld();
+              }
+              const projectWorldToCanvas = (wx, wy, wz) => {
+                if (cam && typeof THREE !== 'undefined' && typeof THREE.Vector3 === 'function') {
+                  const v = new THREE.Vector3(wx, wy, wz).project(cam);
+                  const uScreen = (v.x + 1) * 0.5;
+                  const vScreen = (v.y + 1) * 0.5;
+                  return {
+                    x: (ox + uScreen * rx) * W,
+                    y: (1 - (oy + vScreen * ry)) * H
+                  };
+                }
+                // Deterministic perspective fallback (fov=46 deg, camera=(-0.8, 6.2, 16.2), lookAt=(1.3, 5.5, 0))
+                const dz = Math.max(1, 16.2 - wz);
+                const centerY = 6.2 + (5.5 - 6.2) * (dz / 16.2);
+                const halfH = dz * Math.tan((46 * Math.PI) / 360);
+                const vScreen = 0.5 + (wy - centerY) / (2 * halfH);
+                const halfW = halfH * viewAspect;
+                const centerX = -0.8 + (1.3 - (-0.8)) * (dz / 16.2);
+                const uScreen = 0.5 + (wx - centerX) / (2 * halfW);
+                return {
+                  x: (ox + uScreen * rx) * W,
+                  y: (1 - (oy + vScreen * ry)) * H
+                };
+              };
+
+              const groundYWorld = (typeof CONFIG !== 'undefined' && typeof CONFIG.groundY === 'number') ? CONFIG.groundY : 0;
+              // Exact 3D heights from models-3d.js createEnvironment():
+              // - Ground top edge back: y = groundY, z = -18
+              // - Far mountains: z = -15..-20, radius = 4.5..7.0 -> peak Y = radius * 1.334 = 6.00..9.34
+              // - Near hills: z = -8..-11.5, radius = 2.6..4.2 -> peak Y = radius * 1.334 = 3.47..5.60
+              const groundHorizonY = Math.max(0, Math.min(H, projectWorldToCanvas(1.3, groundYWorld, -18).y));
+              const farMinPeakY = Math.max(0, Math.min(H, projectWorldToCanvas(1.3, groundYWorld + 6.0, -18).y));
+              const farMaxPeakY = Math.max(0, Math.min(H, projectWorldToCanvas(1.3, groundYWorld + 9.34, -15.2).y));
+              const nearAvgPeakY = Math.max(0, Math.min(H, projectWorldToCanvas(1.3, groundYWorld + 4.8, -9.2).y));
+
+              gCtx.save();
+
+              // 1. Draw subtle Far Mountain Range silhouette (matches real scrolling 3D cones)
+              const farPeaks = [
+                { u: 0.04, peakY: farMinPeakY + (farMaxPeakY - farMinPeakY) * 0.55, halfW: 0.14 },
+                { u: 0.18, peakY: farMaxPeakY + (farMinPeakY - farMaxPeakY) * 0.12, halfW: 0.16 },
+                { u: 0.34, peakY: farMinPeakY + (farMaxPeakY - farMinPeakY) * 0.45, halfW: 0.15 },
+                { u: 0.50, peakY: farMaxPeakY, halfW: 0.17 },
+                { u: 0.67, peakY: farMinPeakY + (farMaxPeakY - farMinPeakY) * 0.60, halfW: 0.15 },
+                { u: 0.83, peakY: farMaxPeakY + (farMinPeakY - farMaxPeakY) * 0.18, halfW: 0.16 },
+                { u: 0.97, peakY: farMinPeakY + (farMaxPeakY - farMinPeakY) * 0.40, halfW: 0.14 }
+              ];
+              gCtx.fillStyle = 'rgba(30, 41, 82, 0.34)';
+              gCtx.strokeStyle = 'rgba(147, 197, 253, 0.55)';
+              gCtx.lineWidth = 3;
+              for (let i = 0; i < farPeaks.length; i++) {
+                const pk = farPeaks[i];
+                const cx = visLeft + pk.u * visW;
+                const hw = pk.halfW * visW;
+                gCtx.beginPath();
+                gCtx.moveTo(cx - hw, groundHorizonY);
+                gCtx.lineTo(cx, pk.peakY);
+                gCtx.lineTo(cx + hw, groundHorizonY);
+                gCtx.closePath();
+                gCtx.fill();
+                gCtx.stroke();
+              }
+
+              // 2. Draw Near Hills silhouette
+              const nearPeaks = [
+                { u: 0.10, peakY: nearAvgPeakY + 20, halfW: 0.11 },
+                { u: 0.27, peakY: nearAvgPeakY - 14, halfW: 0.12 },
+                { u: 0.43, peakY: nearAvgPeakY + 12, halfW: 0.10 },
+                { u: 0.59, peakY: nearAvgPeakY - 10, halfW: 0.12 },
+                { u: 0.76, peakY: nearAvgPeakY + 16, halfW: 0.11 },
+                { u: 0.92, peakY: nearAvgPeakY - 8, halfW: 0.12 }
+              ];
+              gCtx.fillStyle = 'rgba(22, 101, 52, 0.30)';
+              gCtx.strokeStyle = 'rgba(134, 239, 172, 0.48)';
+              gCtx.lineWidth = 2.5;
+              for (let i = 0; i < nearPeaks.length; i++) {
+                const nk = nearPeaks[i];
+                const cx = visLeft + nk.u * visW;
+                const hw = nk.halfW * visW;
+                gCtx.beginPath();
+                gCtx.moveTo(cx - hw, groundHorizonY + 4);
+                gCtx.lineTo(cx, nk.peakY);
+                gCtx.lineTo(cx + hw, groundHorizonY + 4);
+                gCtx.closePath();
+                gCtx.fill();
+                gCtx.stroke();
+              }
+
+              // 3. Draw 3D Ground Coverage Zone (from ground horizon down to bottom)
+              gCtx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+              gCtx.fillRect(0, groundHorizonY, W, Math.max(0, H - groundHorizonY));
+
+              // Helper for crisp readable guide pill labels
+              const drawLabelPill = (text, x, y, bg, border, fg) => {
+                gCtx.save();
+                gCtx.font = '800 22px system-ui, -apple-system, Segoe UI, sans-serif';
+                const m = gCtx.measureText(text);
+                const padX = 16;
+                const boxW = m.width + padX * 2;
+                const boxH = 38;
+                const bx = Math.max(12, Math.min(W - boxW - 12, x));
+                const by = Math.max(10, Math.min(H - boxH - 10, y));
+                gCtx.fillStyle = bg;
+                gCtx.strokeStyle = border;
+                gCtx.lineWidth = 2;
+                gCtx.beginPath();
+                if (typeof gCtx.roundRect === 'function') {
+                  gCtx.roundRect(bx, by, boxW, boxH, 10);
+                } else {
+                  gCtx.rect(bx, by, boxW, boxH);
+                }
+                gCtx.fill();
+                gCtx.stroke();
+                gCtx.fillStyle = fg;
+                gCtx.textBaseline = 'middle';
+                gCtx.fillText(text, bx + padX, by + boxH * 0.5 + 1);
+                gCtx.restore();
+              };
+
+              // 4. Dashed Tallest Mountain Peak Line
+              gCtx.save();
+              gCtx.setLineDash([16, 10]);
+              gCtx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+              gCtx.lineWidth = 3;
+              gCtx.beginPath();
+              gCtx.moveTo(0, farMaxPeakY);
+              gCtx.lineTo(W, farMaxPeakY);
+              gCtx.stroke();
+
+              // 5. Dashed Ground Horizon Line
+              gCtx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+              gCtx.lineWidth = 3;
+              gCtx.beginPath();
+              gCtx.moveTo(0, groundHorizonY);
+              gCtx.lineTo(W, groundHorizonY);
+              gCtx.stroke();
+              gCtx.restore();
+
+              // 6. If current viewport aspect crops top/bottom or left/right of 16:9, draw exact visible screen frame
+              const hasCropY = visTop > 4 || visBottom < H - 4;
+              const hasCropX = visLeft > 4 || visRight < W - 4;
+              if (hasCropY || hasCropX) {
+                gCtx.fillStyle = 'rgba(2, 6, 23, 0.30)';
+                if (visTop > 0) gCtx.fillRect(0, 0, W, visTop);
+                if (visBottom < H) gCtx.fillRect(0, visBottom, W, H - visBottom);
+                if (visLeft > 0) gCtx.fillRect(0, visTop, visLeft, visH);
+                if (visRight < W) gCtx.fillRect(visRight, visTop, W - visRight, visH);
+
+                gCtx.save();
+                gCtx.setLineDash([14, 10]);
+                gCtx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+                gCtx.lineWidth = 3;
+                gCtx.strokeRect(visLeft + 2, visTop + 2, Math.max(1, visW - 4), Math.max(1, visH - 4));
+                gCtx.restore();
+
+                drawLabelPill(
+                  '📺 Visible Screen Edge (Current Window)',
+                  visLeft + 18,
+                  visTop + 14,
+                  'rgba(2, 132, 199, 0.86)',
+                  'rgba(125, 211, 252, 0.95)',
+                  '#f0f9ff'
+                );
+              }
+
+              // Labels for Sky, Mountain Peaks & Ground
+              const skyLabelY = Math.max(visTop + (hasCropY ? 60 : 18), Math.min(farMaxPeakY - 52, visTop + 24));
+              if (farMaxPeakY - visTop > 95) {
+                drawLabelPill(
+                  '✨ 100% Clear Visible Sky (Above Mountains)',
+                  W - 515,
+                  skyLabelY,
+                  'rgba(15, 23, 42, 0.82)',
+                  'rgba(56, 189, 248, 0.78)',
+                  '#bae6fd'
+                );
+              }
+              drawLabelPill(
+                '🏔️ Tallest Mountains Reach Here (Scrolling)',
+                20,
+                Math.max(visTop + 16, farMaxPeakY - 46),
+                'rgba(15, 23, 42, 0.85)',
+                'rgba(250, 204, 21, 0.85)',
+                '#fef08a'
+              );
+              drawLabelPill(
+                '🌿 3D Ground & Near Hills (Covered in Game)',
+                20,
+                Math.min(H - 50, groundHorizonY + 14),
+                'rgba(15, 23, 42, 0.86)',
+                'rgba(74, 222, 128, 0.85)',
+                '#bbf7d0'
+              );
+
+              gCtx.restore();
+            },
             setColor: (hex) => {
               st.color = hex;
               if (colorPicker) colorPicker.value = hex;
@@ -4756,9 +5019,11 @@ class FlappyBirdUIAndProgression {
             const rect = canvas.getBoundingClientRect();
             const scaleX = canvas.width / Math.max(1, rect.width);
             const scaleY = canvas.height / Math.max(1, rect.height);
+            const rawX = (e.clientX - rect.left) * scaleX;
+            const rawY = (e.clientY - rect.top) * scaleY;
             return {
-              x: (e.clientX - rect.left) * scaleX,
-              y: (e.clientY - rect.top) * scaleY
+              x: Math.max(0, Math.min(canvas.width, rawX)),
+              y: Math.max(0, Math.min(canvas.height, rawY))
             };
           };
 
@@ -4910,7 +5175,9 @@ class FlappyBirdUIAndProgression {
             e.preventDefault();
             const pt = getCanvasCoords(e);
             if (st.tool === 'eyedropper') {
-              const px = ctx.getImageData(Math.floor(pt.x), Math.floor(pt.y), 1, 1).data;
+              const ex = Math.max(0, Math.min(canvas.width - 1, Math.floor(pt.x)));
+              const ey = Math.max(0, Math.min(canvas.height - 1, Math.floor(pt.y)));
+              const px = ctx.getImageData(ex, ey, 1, 1).data;
               const pickedHex = '#' + [px[0], px[1], px[2]].map(v => v.toString(16).padStart(2, '0')).join('');
               st.setColor(pickedHex);
               st.tool = 'brush';
@@ -5000,7 +5267,7 @@ class FlappyBirdUIAndProgression {
           }
           if (sizeSlider) {
             sizeSlider.addEventListener('input', (e) => {
-              st.size = Math.max(1, Math.min(64, Number(e.target.value) || 12));
+              st.size = Math.max(1, Math.min(96, Number(e.target.value) || 16));
               if (sizeVal) sizeVal.textContent = `${st.size}px`;
             });
           }
@@ -5026,6 +5293,41 @@ class FlappyBirdUIAndProgression {
                 st.setStatus('✨ Backdrop preset applied!');
               }
             });
+          }
+
+          const syncMountainGuideBtn = () => {
+            if (!mountainGuideBtn) return;
+            mountainGuideBtn.classList.toggle('active', Boolean(st.showMountainGuide));
+            mountainGuideBtn.setAttribute('aria-pressed', st.showMountainGuide ? 'true' : 'false');
+            mountainGuideBtn.textContent = st.showMountainGuide ? '🏔️ Mountain Guide: ON' : '🏔️ Mountain Guide: OFF';
+          };
+          syncMountainGuideBtn();
+          if (mountainGuideBtn) {
+            mountainGuideBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              st.showMountainGuide = !st.showMountainGuide;
+              try {
+                localStorage.setItem('flappy3d_draw_mountain_guide', st.showMountainGuide ? '1' : '0');
+              } catch (_) {}
+              syncMountainGuideBtn();
+              st.renderMountainGuide();
+              st.setStatus(st.showMountainGuide
+                ? '🏔️ Mountain & visibility guide ON (overlay only — not saved onto your art!)'
+                : '🏔️ Mountain guide hidden');
+            });
+          }
+
+          const handleStudioResize = () => {
+            if (!modal.classList.contains('active')) return;
+            st.fitCanvasFrame();
+            st.renderMountainGuide();
+          };
+          window.addEventListener('resize', handleStudioResize);
+          if (typeof ResizeObserver === 'function' && stageEl) {
+            try {
+              const ro = new ResizeObserver(() => handleStudioResize());
+              ro.observe(stageEl);
+            } catch (_) {}
           }
 
           const undoBtn = document.getElementById('btn-draw-undo');
@@ -5856,6 +6158,9 @@ class FlappyBirdUIAndProgression {
           }
           if (typeof userSync.duelElo === 'number') {
             this.currentUser.duelElo = userSync.duelElo;
+          }
+          if (typeof userSync.duel2v2Elo === 'number') {
+            this.currentUser.duel2v2Elo = userSync.duel2v2Elo;
           }
           if (typeof userSync.extremeAccessGranted === 'boolean') {
             const prevGrant = Boolean(this.currentUser.extremeAccessGranted);

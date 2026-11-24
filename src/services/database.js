@@ -27,6 +27,16 @@ const IS_CF_WORKER = Boolean(
   (globalThis.__FLAPPY_CF_WORKER__ || (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'))
 );
 
+function isCfWorker() {
+  return IS_CF_WORKER || Boolean(typeof globalThis !== 'undefined' && globalThis.__FLAPPY_CF_WORKER__);
+}
+
+let cfDbDirty = false;
+let cfRunsDirty = true;
+let cfFlushUrgent = false;
+let cfLastFlushAt = 0;
+const CF_DEFERRED_FLUSH_INTERVAL_MS = 30 * 1000;
+
 const ROOT_DATA_DIR = IS_CF_WORKER ? '/data' : path.join(__dirname, '..', '..', 'data');
 const DATA_DIR = (!IS_CF_WORKER && process.env.DATA_DIR) ? path.resolve(process.env.DATA_DIR) : ROOT_DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, 'db.json');
@@ -230,7 +240,7 @@ function mergeUserProgressionData(user, payload = {}, shouldSave = false) {
   }
 
   if (changed && shouldSave) {
-    saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true });
+    saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true, deferred: true });
   }
   return changed;
 }
@@ -637,6 +647,7 @@ let cachedLeaderboards = new Map();
 let cachedAllLeaderboards = new Map();
 let cachedLiveAllTimeSkinState = null;
 let cachedDuelRankedLb = null;
+let cachedDuel2v2RankedLb = null;
 let cachedDuelHighScoreLb = new Map();
 let cachedLbDayKey = 0;
 let cachedLbWeekKey = 0;
@@ -646,6 +657,7 @@ function invalidateLeaderboardCaches() {
   cachedAllLeaderboards.clear();
   cachedLiveAllTimeSkinState = null;
   cachedDuelRankedLb = null;
+  cachedDuel2v2RankedLb = null;
   cachedDuelHighScoreLb.clear();
   cachedLbDayKey = 0;
   cachedLbWeekKey = 0;
@@ -888,7 +900,12 @@ function settleCompletedLeaderboardPeriods(nowMs = Date.now(), opts = {}) {
   }
 
   if ((totalAwarded > 0 || ledgerChanged) && opts.saveOnAward !== false) {
-    saveDatabase(false, { skipOverviewSync: totalAwarded === 0, keepLeaderboardCache: true });
+    saveDatabase(false, {
+      skipOverviewSync: totalAwarded === 0,
+      keepLeaderboardCache: true,
+      runsUnchanged: true,
+      deferred: totalAwarded === 0
+    });
   }
   return totalAwarded;
 }
@@ -1323,6 +1340,11 @@ function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
     if (typeof u.duelLosses !== 'number' || Number.isNaN(u.duelLosses)) u.duelLosses = 0;
     if (typeof u.duelDraws !== 'number' || Number.isNaN(u.duelDraws)) u.duelDraws = 0;
     if (typeof u.duelMatches !== 'number' || Number.isNaN(u.duelMatches)) u.duelMatches = 0;
+    if (typeof u.duel2v2Elo !== 'number' || Number.isNaN(u.duel2v2Elo)) u.duel2v2Elo = 1000;
+    if (typeof u.duel2v2Wins !== 'number' || Number.isNaN(u.duel2v2Wins)) u.duel2v2Wins = 0;
+    if (typeof u.duel2v2Losses !== 'number' || Number.isNaN(u.duel2v2Losses)) u.duel2v2Losses = 0;
+    if (typeof u.duel2v2Draws !== 'number' || Number.isNaN(u.duel2v2Draws)) u.duel2v2Draws = 0;
+    if (typeof u.duel2v2Matches !== 'number' || Number.isNaN(u.duel2v2Matches)) u.duel2v2Matches = 0;
     if (typeof u.duelCoins !== 'number' || Number.isNaN(u.duelCoins)) u.duelCoins = 0;
     if (typeof u.duelBestMatchPoints !== 'number' || Number.isNaN(u.duelBestMatchPoints)) u.duelBestMatchPoints = 0;
     u.duelBestMatchPoints = Math.max(0, Math.floor(u.duelBestMatchPoints));
@@ -1367,6 +1389,9 @@ function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
       duelElo: u.duelElo,
       duelWins: u.duelWins,
       duelLosses: u.duelLosses,
+      duel2v2Elo: u.duel2v2Elo,
+      duel2v2Wins: u.duel2v2Wins,
+      duel2v2Losses: u.duel2v2Losses,
       duelCoins: Math.round(Number(u.duelCoins) || 0),
       duelBestMatchPoints: u.duelBestMatchPoints || 0,
       duelBestMatchBreakdown: u.duelBestMatchBreakdown || null,
@@ -1516,15 +1541,35 @@ function loadDatabase(fromWatcher = false) {
     let parsed = null;
     let shouldPersistInitialCfSeed = false;
 
-    if (IS_CF_WORKER) {
+    if (isCfWorker()) {
       const cfStore = globalThis.__FLAPPY_CF_STORAGE__;
-      if (cfStore && typeof cfStore.loadDb === 'function') {
+      if (cfStore && typeof cfStore.loadDbSections === 'function') {
+        try {
+          const sec = cfStore.loadDbSections();
+          if (sec && sec.coreJson) {
+            const coreCandidate = JSON.parse(sec.coreJson);
+            if (coreCandidate && typeof coreCandidate === 'object' && coreCandidate.users) {
+              if (sec.runsJson) {
+                try {
+                  coreCandidate.runs = JSON.parse(sec.runsJson);
+                } catch (_) {}
+              }
+              parsed = coreCandidate;
+              cfRunsDirty = !sec.runsJson;
+            }
+          }
+        } catch (cfSecErr) {
+          console.error('⚠️ Warning: Cloudflare SQLite sectioned DB parse failed:', cfSecErr.message);
+        }
+      }
+      if (!parsed && cfStore && typeof cfStore.loadDb === 'function') {
         try {
           const raw = cfStore.loadDb();
           if (raw && typeof raw === 'string') {
             const candidate = JSON.parse(raw);
             if (candidate && typeof candidate === 'object' && candidate.users) {
               parsed = candidate;
+              cfRunsDirty = true;
             }
           }
         } catch (cfParseErr) {
@@ -1532,8 +1577,9 @@ function loadDatabase(fromWatcher = false) {
         }
       }
       if (!parsed && BUNDLED_DEFAULT_TEMPLATE && typeof BUNDLED_DEFAULT_TEMPLATE === 'object') {
-        parsed = JSON.parse(JSON.stringify(BUNDLED_DEFAULT_TEMPLATE));
+        parsed = BUNDLED_DEFAULT_TEMPLATE;
         shouldPersistInitialCfSeed = true;
+        cfRunsDirty = true;
       }
     } else {
       // 1. If runtime DB does not exist, initialize from template or seed
@@ -1642,8 +1688,12 @@ function loadDatabase(fromWatcher = false) {
     syncAndRebuildOverview(fromWatcher);
     enrichOverviewWithClientSignals();
     if (!fromWatcher) {
-      if (!IS_CF_WORKER || shouldPersistInitialCfSeed) {
+      if (!isCfWorker()) {
         saveDatabase(false);
+      } else if (shouldPersistInitialCfSeed) {
+        cfDbDirty = true;
+        cfRunsDirty = true;
+        writeOrderedDbToDisk(false);
       }
     }
   } catch (err) {
@@ -1691,7 +1741,7 @@ function getUserMediaFilePath(uKey) {
 
 function hydrateUsersMediaFromDisk(usersObj) {
   if (!usersObj || typeof usersObj !== 'object') return;
-  const cfStore = IS_CF_WORKER ? globalThis.__FLAPPY_CF_STORAGE__ : null;
+  const cfStore = isCfWorker() ? globalThis.__FLAPPY_CF_STORAGE__ : null;
   for (const [uKey, u] of Object.entries(usersObj)) {
     if (!u || typeof u !== 'object') continue;
     const hasRef = u.customBackgroundImage === '__mediaFile__' ||
@@ -1703,7 +1753,7 @@ function hydrateUsersMediaFromDisk(usersObj) {
       if (cfStore && typeof cfStore.loadUserMedia === 'function') {
         const rawM = cfStore.loadUserMedia(uKey);
         if (rawM) m = JSON.parse(rawM);
-      } else if (!IS_CF_WORKER) {
+      } else if (!isCfWorker()) {
         const mPath = getUserMediaFilePath(uKey);
         if (fs.existsSync(mPath)) {
           m = JSON.parse(fs.readFileSync(mPath, 'utf8'));
@@ -1729,7 +1779,7 @@ function hydrateUsersMediaFromDisk(usersObj) {
 
 function syncExternalUserMediaFilesAndStrip(usersObj) {
   if (!usersObj || typeof usersObj !== 'object') return {};
-  const cfStore = IS_CF_WORKER ? globalThis.__FLAPPY_CF_STORAGE__ : null;
+  const cfStore = isCfWorker() ? globalThis.__FLAPPY_CF_STORAGE__ : null;
   const lightUsers = {};
   for (const [uKey, u] of Object.entries(usersObj)) {
     if (!u || typeof u !== 'object') continue;
@@ -1748,8 +1798,12 @@ function syncExternalUserMediaFilesAndStrip(usersObj) {
             customBackgroundVideo: u.customBackgroundVideo || null,
             customBgUpdatedAt: ver
           });
-          cfStore.saveUserMedia(uKey, ver, mPayload);
-          syncedUserMediaVersions.set(uKey, ver);
+        const savedMediaOk = cfStore.saveUserMedia(uKey, ver, mPayload);
+        if (savedMediaOk === false) {
+          lightUsers[uKey] = u;
+          continue;
+        }
+        syncedUserMediaVersions.set(uKey, ver);
         } catch (_) {
           lightUsers[uKey] = u;
           continue;
@@ -1808,15 +1862,53 @@ function buildOrderedDbSnapshotString(forcePretty = false, externalizeMedia = fa
 }
 
 function writeOrderedDbToDisk(forceBackup = false) {
-  if (IS_CF_WORKER) {
+  if (isCfWorker()) {
     try {
       const cfStore = globalThis.__FLAPPY_CF_STORAGE__;
-      if (!cfStore || typeof cfStore.saveDb !== 'function') return;
+      if (!cfStore) return;
       const orderedDb = getFullDatabaseSnapshot();
-      const payloadObj = { ...orderedDb, users: syncExternalUserMediaFilesAndStrip(orderedDb.users) };
+      const lightUsers = syncExternalUserMediaFilesAndStrip(orderedDb.users);
+      if (typeof cfStore.saveDbSections === 'function') {
+        const coreObj = {
+          databaseStatus: orderedDb.databaseStatus,
+          activityFeed: orderedDb.activityFeed,
+          loginHistory: orderedDb.loginHistory,
+          adminSettings: orderedDb.adminSettings,
+          banRegistry: orderedDb.banRegistry,
+          leaderboardSkinLedger: orderedDb.leaderboardSkinLedger,
+          globalAnnouncements: orderedDb.globalAnnouncements,
+          giveaways: orderedDb.giveaways,
+          feedbackSubmissions: orderedDb.feedbackSubmissions,
+          users: lightUsers,
+          duelMatchHighScores: orderedDb.duelMatchHighScores,
+          duelMatchHistory: orderedDb.duelMatchHistory,
+          sessions: orderedDb.sessions,
+          chatMessages: orderedDb.chatMessages
+        };
+        const coreJson = JSON.stringify(coreObj);
+        const runsJson = cfRunsDirty ? JSON.stringify(orderedDb.runs) : null;
+        if (coreJson && coreJson.length >= 20) {
+          const savedOk = cfStore.saveDbSections(coreJson, runsJson);
+          if (savedOk !== false) {
+            cfDbDirty = false;
+            cfRunsDirty = false;
+            cfFlushUrgent = false;
+            cfLastFlushAt = Date.now();
+          }
+        }
+        return;
+      }
+      if (typeof cfStore.saveDb !== 'function') return;
+      const payloadObj = { ...orderedDb, users: lightUsers };
       const jsonStr = JSON.stringify(payloadObj);
       if (jsonStr && jsonStr.length >= 20) {
-        cfStore.saveDb(jsonStr);
+        const savedOk = cfStore.saveDb(jsonStr);
+        if (savedOk !== false) {
+          cfDbDirty = false;
+          cfRunsDirty = false;
+          cfFlushUrgent = false;
+          cfLastFlushAt = Date.now();
+        }
       }
     } catch (err) {
       console.error('Error saving Cloudflare SQLite database:', err && err.message ? err.message : err);
@@ -2068,8 +2160,17 @@ function saveDatabase(forceBackup = false, opts = {}) {
       reconcileUsersLostAllTimeSkins();
     }
 
-    if (IS_CF_WORKER) {
-      writeOrderedDbToDisk(false);
+    if (isCfWorker()) {
+      cfDbDirty = true;
+      if (!opts || (!opts.runsUnchanged && !opts.keepLeaderboardCache)) {
+        cfRunsDirty = true;
+      }
+      if (!opts || !opts.deferred) {
+        cfFlushUrgent = true;
+      }
+      if (forceBackup) {
+        writeOrderedDbToDisk(false);
+      }
       return;
     }
 
@@ -2109,7 +2210,19 @@ function saveDatabase(forceBackup = false, opts = {}) {
   }
 }
 
+function flushCfDatabaseIfDirty(forceNow = false) {
+  if (!isCfWorker() || !cfDbDirty) return;
+  if (!forceNow && !cfFlushUrgent && (Date.now() - cfLastFlushAt) < CF_DEFERRED_FLUSH_INTERVAL_MS) {
+    return;
+  }
+  writeOrderedDbToDisk(false);
+}
+
 function flushPendingSaveSync() {
+  if (isCfWorker()) {
+    flushCfDatabaseIfDirty();
+    return;
+  }
   if (pendingSaveTimer || diskWritePendingAgain) {
     if (pendingSaveTimer) {
       clearTimeout(pendingSaveTimer);
@@ -2300,7 +2413,11 @@ function recordUserLogin(user, method = 'login') {
     loginCount: user.loginCount,
     records: { ...r }
   });
-  saveDatabase();
+  if (db.playerRecordsOverview && db.playerRecordsOverview[user.username]) {
+    db.playerRecordsOverview[user.username].loginStatus =
+      `🔑 Logged in ${user.loginCount || 1} time(s) • Last login: ${user.lastLoginReadable}`;
+  }
+  saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
 }
 
 /**
@@ -2945,7 +3062,7 @@ function addChatMessage({ type = 'user', subtype = null, tagLabel = null, leader
     db.chatMessages = db.chatMessages.slice(-200);
   }
 
-  saveDatabase(false);
+  saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true, deferred: true });
   return message;
 }
 
@@ -3191,6 +3308,324 @@ function recordDuelMatchResult(usernameA, usernameB, pointsA, pointsB, details =
 }
 
 /**
+ * Splits a 2v2 team's match ELO pool across teammates so their integer deltas ALWAYS sum
+ * to exactly `totalDelta`:
+ * - `proportional` (winning team): splits winning ELO by each player's share of team points.
+ * - `inverse` (losing team): teammate who scored fewer points takes the larger share of the ELO loss.
+ * - `even` (draw or 0-0 forfeit): splits evenly across teammates.
+ */
+function splitDuel2v2TeamElo(members, totalDelta, mode = 'proportional') {
+  const out = new Map();
+  if (!Array.isArray(members) || members.length === 0) return out;
+  if (members.length === 1) {
+    out.set(members[0].slotId, { delta: totalDelta, contributionPct: 100 });
+    return out;
+  }
+
+  const sign = totalDelta < 0 ? -1 : 1;
+  const absTotal = Math.abs(Math.round(Number(totalDelta) || 0));
+  const totalPts = members.reduce((s, m) => s + Math.max(0, Number(m && m.points) || 0), 0);
+
+  let weights;
+  if (mode === 'even' || totalPts <= 0) {
+    weights = members.map(() => 1 / members.length);
+  } else if (mode === 'inverse') {
+    const shares = members.map(m => Math.max(0, Number(m && m.points) || 0) / totalPts);
+    const inv = shares.map(s => Math.max(0, 1 - s));
+    const invSum = inv.reduce((a, b) => a + b, 0);
+    weights = invSum > 0 ? inv.map(v => v / invSum) : members.map(() => 1 / members.length);
+  } else {
+    weights = members.map(m => Math.max(0, Number(m && m.points) || 0) / totalPts);
+  }
+
+  const exact = weights.map((w, i) => {
+    const val = absTotal * w;
+    const floored = Math.floor(val);
+    const pts = Math.max(0, Number(members[i] && members[i].points) || 0);
+    const contributionPct = totalPts > 0
+      ? Math.round((pts / totalPts) * 100)
+      : Math.round(100 / members.length);
+    return { idx: i, slotId: members[i].slotId, floored, rem: val - floored, pts, contributionPct };
+  });
+
+  const remaining = absTotal - exact.reduce((s, x) => s + x.floored, 0);
+  const order = [...exact].sort((a, b) => {
+    if (Math.abs(b.rem - a.rem) > 1e-9) return b.rem - a.rem;
+    return mode === 'inverse' ? (a.pts - b.pts) : (b.pts - a.pts);
+  });
+  for (let k = 0; k < remaining; k++) {
+    order[k % order.length].floored += 1;
+  }
+
+  for (const item of exact) {
+    out.set(item.slotId, {
+      delta: item.floored === 0 ? 0 : (sign * item.floored),
+      contributionPct: item.contributionPct
+    });
+  }
+  return out;
+}
+
+/**
+ * Records the final outcome of a 2v2 Ranked Duel in the database using the EXACT same
+ * `calculateDuelEloUpdate` formula as 1v1 duels (stored in separate `duel2v2Elo`, starting at 1000).
+ * - Coins: each player strictly earns coins based ONLY on their own points (Win: 2.0x, Draw: 1.0x, Loss: 0.8x).
+ * - ELO: computes the team-vs-team match ELO pool via `calculateDuelEloUpdate(avgEloA, avgEloB, ...)` and
+ *   splits the winning team's ELO proportionally by each teammate's points (and losing team inversely).
+ */
+function recordDuel2v2MatchResult(teamAPlayers, teamBPlayers, teamPointsA, teamPointsB, details = {}) {
+  if (!db.users) db.users = {};
+  if (!Array.isArray(db.duelMatchHighScores)) db.duelMatchHighScores = [];
+
+  const listA = Array.isArray(teamAPlayers) ? teamAPlayers : [];
+  const listB = Array.isArray(teamBPlayers) ? teamBPlayers : [];
+
+  const resolvePlayerEntry = (p, side) => {
+    const rawName = String((p && p.username) || 'Pilot');
+    const uKey = String((p && p.usernameKey) || rawName).toLowerCase();
+    const isBot = Boolean(p && p.isBot);
+    const userObj = (!isBot && db.users[uKey]) ? db.users[uKey] : null;
+    const oldElo = (userObj && typeof userObj.duel2v2Elo === 'number' && !Number.isNaN(userObj.duel2v2Elo))
+      ? userObj.duel2v2Elo
+      : ((p && typeof p.elo === 'number' && !Number.isNaN(p.elo)) ? p.elo : 1000);
+    return {
+      slotId: p && p.slotId ? p.slotId : `${side}_${uKey}`,
+      side,
+      username: userObj ? userObj.username : rawName,
+      usernameKey: uKey,
+      isBot,
+      userObj,
+      oldElo,
+      points: Math.max(0, Math.round(Number(p && p.points) || 0)),
+      rounds: (p && p.rounds) || null
+    };
+  };
+
+  const resolvedA = listA.map(p => resolvePlayerEntry(p, 'a'));
+  const resolvedB = listB.map(p => resolvePlayerEntry(p, 'b'));
+  const allResolved = [...resolvedA, ...resolvedB];
+
+  const avgEloA = resolvedA.length > 0
+    ? Math.round(resolvedA.reduce((s, p) => s + p.oldElo, 0) / resolvedA.length)
+    : 1000;
+  const avgEloB = resolvedB.length > 0
+    ? Math.round(resolvedB.reduce((s, p) => s + p.oldElo, 0) / resolvedB.length)
+    : 1000;
+
+  if (details && details.isFriendly) {
+    const sumA = resolvedA.reduce((s, p) => s + p.points, 0);
+    const sumB = resolvedB.reduce((s, p) => s + p.points, 0);
+    const bySlot = {};
+    for (const p of allResolved) {
+      const tSum = p.side === 'a' ? sumA : sumB;
+      const tLen = p.side === 'a' ? resolvedA.length : resolvedB.length;
+      const contributionPct = tSum > 0 ? Math.round((p.points / tSum) * 100) : Math.round(100 / Math.max(1, tLen));
+      bySlot[p.slotId] = {
+        slotId: p.slotId,
+        username: p.username,
+        side: p.side,
+        oldElo: p.oldElo,
+        newElo: p.oldElo,
+        delta: 0,
+        contributionPct,
+        coinsEarned: 0,
+        newCoins: p.userObj ? Math.round(Number(p.userObj.duelCoins) || 0) : 0
+      };
+    }
+    return {
+      avgEloA,
+      avgEloB,
+      teamEloDeltaA: 0,
+      teamEloDeltaB: 0,
+      winnerTeam: (Number(teamPointsA) || 0) > (Number(teamPointsB) || 0)
+        ? 'a'
+        : ((Number(teamPointsB) || 0) > (Number(teamPointsA) || 0) ? 'b' : 'draw'),
+      bySlot
+    };
+  }
+
+  const forcedWinner = (details && (details.forcedWinner === 'a' || details.forcedWinner === 'b'))
+    ? details.forcedWinner
+    : null;
+  const isForfeit = Boolean(details && details.forfeit && forcedWinner);
+  const safeTeamPointsA = Math.max(0, Math.round(Number(teamPointsA) || 0));
+  const safeTeamPointsB = Math.max(0, Math.round(Number(teamPointsB) || 0));
+  const winnerTeam = forcedWinner || (safeTeamPointsA > safeTeamPointsB ? 'a' : (safeTeamPointsB > safeTeamPointsA ? 'b' : 'draw'));
+
+  // Compute the single-match team-vs-team ELO pool using the EXACT same 1v1 ELO formula
+  const teamEloRes = calculateDuelEloUpdate(avgEloA, avgEloB, safeTeamPointsA, safeTeamPointsB, { forcedWinner });
+  const teamEloDeltaA = teamEloRes.deltaA;
+  const teamEloDeltaB = teamEloRes.deltaB;
+
+  const modeA = winnerTeam === 'a' ? 'proportional' : (winnerTeam === 'b' ? 'inverse' : 'even');
+  const modeB = winnerTeam === 'b' ? 'proportional' : (winnerTeam === 'a' ? 'inverse' : 'even');
+  const splitA = splitDuel2v2TeamElo(resolvedA, teamEloDeltaA, modeA);
+  const splitB = splitDuel2v2TeamElo(resolvedB, teamEloDeltaB, modeB);
+
+  const now = Date.now();
+  const teamANames = resolvedA.map(p => p.username).join(' & ') || 'Team A';
+  const teamBNames = resolvedB.map(p => p.username).join(' & ') || 'Team B';
+  const updatedUserKeys = new Set();
+  const bySlot = {};
+
+  const normRounds = (roundsObj) => {
+    const rE = (roundsObj && roundsObj.easy) || {};
+    const rM = (roundsObj && roundsObj.medium) || {};
+    const rH = (roundsObj && roundsObj.hard) || {};
+    const rX = (roundsObj && roundsObj.extreme) || {};
+    const eRaw = Math.max(0, Math.floor(Number(rE.rawScore) || 0));
+    const mRaw = Math.max(0, Math.floor(Number(rM.rawScore) || 0));
+    const hRaw = Math.max(0, Math.floor(Number(rH.rawScore) || 0));
+    const xRaw = Math.max(0, Math.floor(Number(rX.rawScore) || 0));
+    return {
+      easy: { raw: eRaw, pts: Number(rE.weightedScore) || eRaw },
+      medium: { raw: mRaw, pts: Number(rM.weightedScore) || (mRaw * 2) },
+      hard: { raw: hRaw, pts: Number(rH.weightedScore) || (hRaw * 3) },
+      extreme: { raw: xRaw, pts: Number(rX.weightedScore) || (xRaw * 10) }
+    };
+  };
+
+  const winningTeamPts = winnerTeam === 'a' ? safeTeamPointsA : (winnerTeam === 'b' ? safeTeamPointsB : 0);
+
+  for (const p of allResolved) {
+    const splitMap = p.side === 'a' ? splitA : splitB;
+    const alloc = splitMap.get(p.slotId) || { delta: 0, contributionPct: 50 };
+    const newElo = Math.max(100, p.oldElo + alloc.delta);
+    const delta = newElo - p.oldElo;
+
+    const didWin = winnerTeam === p.side;
+    const didLose = winnerTeam !== 'draw' && winnerTeam !== p.side;
+    // Strictly award coins based ONLY on each player's own points (Win: 2.0x, Draw: 1.0x, Loss: 0.8x)
+    let coinsEarned = Math.round(p.points * 1.0);
+    if (didWin) {
+      coinsEarned = (isForfeit && winningTeamPts === 0) ? 10 : Math.round(p.points * 2.0);
+    } else if (didLose) {
+      coinsEarned = isForfeit ? 0 : Math.round(p.points * 0.8);
+    }
+
+    if (p.userObj && !updatedUserKeys.has(p.usernameKey)) {
+      updatedUserKeys.add(p.usernameKey);
+      p.userObj.duel2v2Elo = newElo;
+      p.userObj.duel2v2Matches = (p.userObj.duel2v2Matches || 0) + 1;
+      p.userObj.duelCoins = Math.max(0, Math.round(Number(p.userObj.duelCoins) || 0) + coinsEarned);
+      if (didWin) p.userObj.duel2v2Wins = (p.userObj.duel2v2Wins || 0) + 1;
+      else if (didLose) p.userObj.duel2v2Losses = (p.userObj.duel2v2Losses || 0) + 1;
+      else p.userObj.duel2v2Draws = (p.userObj.duel2v2Draws || 0) + 1;
+
+      if (p.points > 0) {
+        const nr = normRounds(p.rounds);
+        const oppLabel = p.side === 'a' ? `2v2 vs ${teamBNames}` : `2v2 vs ${teamANames}`;
+        const entry = {
+          id: crypto.randomBytes(6).toString('hex'),
+          username: p.userObj.username,
+          points: p.points,
+          easyRaw: nr.easy.raw,
+          mediumRaw: nr.medium.raw,
+          hardRaw: nr.hard.raw,
+          extremeRaw: nr.extreme.raw,
+          easyPts: nr.easy.pts,
+          mediumPts: nr.medium.pts,
+          hardPts: nr.hard.pts,
+          extremePts: nr.extreme.pts,
+          opponent: oppLabel,
+          format: '2v2',
+          createdAt: now
+        };
+        db.duelMatchHighScores.push(entry);
+        if (p.points > (Number(p.userObj.duelBestMatchPoints) || 0)) {
+          p.userObj.duelBestMatchPoints = p.points;
+          p.userObj.duelBestMatchBreakdown = {
+            easyRaw: entry.easyRaw,
+            mediumRaw: entry.mediumRaw,
+            hardRaw: entry.hardRaw,
+            extremeRaw: entry.extremeRaw,
+            easyPts: entry.easyPts,
+            mediumPts: entry.mediumPts,
+            hardPts: entry.hardPts,
+            extremePts: entry.extremePts,
+            opponent: entry.opponent,
+            achievedAt: now
+          };
+        }
+      }
+    }
+
+    bySlot[p.slotId] = {
+      slotId: p.slotId,
+      username: p.username,
+      side: p.side,
+      oldElo: p.oldElo,
+      newElo,
+      delta,
+      contributionPct: alloc.contributionPct,
+      coinsEarned,
+      newCoins: p.userObj ? Math.round(Number(p.userObj.duelCoins) || 0) : coinsEarned
+    };
+  }
+
+  db.duelMatchHighScores = db.duelMatchHighScores
+    .filter(e => e && e.username && Number(e.points) > 0)
+    .sort((a, b) => (b.points - a.points) || ((a.createdAt || 0) - (b.createdAt || 0)))
+    .slice(0, 200);
+
+  if (!Array.isArray(db.duelMatchHistory)) db.duelMatchHistory = [];
+  if (updatedUserKeys.size > 0) {
+    const isDrawMatch = winnerTeam === 'draw';
+    const winnerLabel = isDrawMatch
+      ? null
+      : (winnerTeam === 'a' ? `Team A (${teamANames})` : `Team B (${teamBNames})`);
+    const buildTeamRecord = (list) => list.map(p => {
+      const r = bySlot[p.slotId];
+      return {
+        username: p.username,
+        oldElo: r.oldElo,
+        newElo: r.newElo,
+        eloDelta: r.delta,
+        contributionPct: r.contributionPct,
+        coinsEarned: r.coinsEarned,
+        totalPoints: p.points,
+        rounds: normRounds(p.rounds)
+      };
+    });
+    db.duelMatchHistory.unshift({
+      id: 'dm2_' + crypto.randomBytes(6).toString('hex'),
+      format: '2v2',
+      createdAt: now,
+      readableAt: formatReadableTimestamp(now),
+      isDraw: isDrawMatch,
+      forfeit: isForfeit,
+      winnerTeam,
+      winnerUsername: winnerLabel,
+      teamA: {
+        totalPoints: safeTeamPointsA,
+        avgElo: avgEloA,
+        teamEloDelta: teamEloDeltaA,
+        players: buildTeamRecord(resolvedA)
+      },
+      teamB: {
+        totalPoints: safeTeamPointsB,
+        avgElo: avgEloB,
+        teamEloDelta: teamEloDeltaB,
+        players: buildTeamRecord(resolvedB)
+      }
+    });
+    if (db.duelMatchHistory.length > 500) {
+      db.duelMatchHistory = db.duelMatchHistory.slice(0, 500);
+    }
+  }
+
+  saveDatabase(false);
+  return {
+    avgEloA,
+    avgEloB,
+    teamEloDeltaA,
+    teamEloDeltaB,
+    winnerTeam,
+    bySlot
+  };
+}
+
+/**
  * Returns full Ranked Duel match history for a player (recorded matches + historical pairs
  * reconstructed from `duelMatchHighScores` so past games also display Easy/Med/Hard & opponents).
  */
@@ -3203,7 +3638,47 @@ function getPlayerRankedDuelHistory(username, limit = 60) {
   const recorded = Array.isArray(db.duelMatchHistory) ? db.duelMatchHistory : [];
 
   for (const m of recorded) {
-    if (!m || !m.playerA || !m.playerB) continue;
+    if (!m) continue;
+    if (m.format === '2v2' && m.teamA && m.teamB) {
+      const aPlayers = Array.isArray(m.teamA.players) ? m.teamA.players : [];
+      const bPlayers = Array.isArray(m.teamB.players) ? m.teamB.players : [];
+      const meA = aPlayers.find(p => p && String(p.username || '').toLowerCase() === targetKey);
+      const meB = bPlayers.find(p => p && String(p.username || '').toLowerCase() === targetKey);
+      if (!meA && !meB) continue;
+      const mySide = meA ? 'a' : 'b';
+      const me = meA || meB;
+      const myTeamList = mySide === 'a' ? aPlayers : bPlayers;
+      const oppTeamList = mySide === 'a' ? bPlayers : aPlayers;
+      const teammate = myTeamList.find(p => p && String(p.username || '').toLowerCase() !== targetKey);
+      const myTeamTotal = mySide === 'a' ? (Number(m.teamA.totalPoints) || 0) : (Number(m.teamB.totalPoints) || 0);
+      const oppTeamTotal = mySide === 'a' ? (Number(m.teamB.totalPoints) || 0) : (Number(m.teamA.totalPoints) || 0);
+      const outcome = m.isDraw ? 'draw' : (m.winnerTeam === mySide ? 'win' : 'loss');
+      const oppNames = oppTeamList.map(p => p.username).filter(Boolean).join(' & ') || 'Opponents';
+      const label = teammate ? `2v2 w/ ${teammate.username} vs ${oppNames}` : `2v2 vs ${oppNames}`;
+
+      history.push({
+        id: m.id,
+        format: '2v2',
+        createdAt: Number(m.createdAt) || 0,
+        readableAt: m.readableAt || formatReadableTimestamp(m.createdAt),
+        outcome,
+        opponent: label,
+        myTotal: myTeamTotal,
+        oppTotal: oppTeamTotal,
+        myIndividualPoints: Number(me.totalPoints) || 0,
+        myRounds: me.rounds || { easy: { raw: 0, pts: 0 }, medium: { raw: 0, pts: 0 }, hard: { raw: 0, pts: 0 }, extreme: { raw: 0, pts: 0 } },
+        oppRounds: (oppTeamList[0] && oppTeamList[0].rounds) || { easy: { raw: 0, pts: 0 }, medium: { raw: 0, pts: 0 }, hard: { raw: 0, pts: 0 }, extreme: { raw: 0, pts: 0 } },
+        oldElo: me.oldElo ?? null,
+        newElo: me.newElo ?? null,
+        eloDelta: typeof me.eloDelta === 'number' ? me.eloDelta : null,
+        oppOldElo: mySide === 'a' ? (m.teamB.avgElo ?? null) : (m.teamA.avgElo ?? null),
+        oppNewElo: null,
+        coinsEarned: Number(me.coinsEarned) || 0,
+        eloRecorded: true
+      });
+      continue;
+    }
+    if (!m.playerA || !m.playerB) continue;
     const aKey = String(m.playerA.username || '').toLowerCase();
     const bKey = String(m.playerB.username || '').toLowerCase();
     if (aKey !== targetKey && bKey !== targetKey) continue;
@@ -3473,6 +3948,97 @@ function adminUpdatePlayerDuelElo(username, newElo) {
 }
 
 /**
+ * Builds the separate 2v2 Ranked Duels Leaderboard with strictly 1 placement per player,
+ * sorted by highest 2v2 Elo. Everyone starts at 1000 Elo in 2v2 duels.
+ */
+function buildDuel2v2RankedLeaderboard() {
+  if (cachedDuel2v2RankedLb) return cachedDuel2v2RankedLb;
+  if (!db.users || typeof db.users !== 'object') return [];
+  const seenKeys = new Set();
+  const list = [];
+
+  for (const u of Object.values(db.users)) {
+    if (!u || !u.username || u.banned || u.overAccountLimit) continue;
+    const uKey = String(u.username).toLowerCase();
+    if (seenKeys.has(uKey)) continue;
+    seenKeys.add(uKey);
+
+    const duel2v2Elo = (typeof u.duel2v2Elo === 'number' && !Number.isNaN(u.duel2v2Elo)) ? u.duel2v2Elo : 1000;
+    const duel2v2Wins = Number(u.duel2v2Wins) || 0;
+    const duel2v2Losses = Number(u.duel2v2Losses) || 0;
+    const duel2v2Draws = Number(u.duel2v2Draws) || 0;
+    const duel2v2Matches = Number(u.duel2v2Matches) || (duel2v2Wins + duel2v2Losses + duel2v2Draws);
+    const bestSingle = Math.max(
+      Number(u.records?.easy) || 0,
+      Number(u.records?.medium) || 0,
+      Number(u.records?.hard) || 0,
+      Number(u.records?.extreme) || 0
+    );
+
+    list.push({
+      username: u.username,
+      duel2v2Elo,
+      duel2v2Wins,
+      duel2v2Losses,
+      duel2v2Draws,
+      duel2v2Matches,
+      bestSingle,
+      selectedSkin: u.selectedSkin || 'classic',
+      avatarSkinId: u.avatarSkinId || u.selectedSkin || 'classic'
+    });
+  }
+
+  list.sort((a, b) => {
+    if (b.duel2v2Elo !== a.duel2v2Elo) return b.duel2v2Elo - a.duel2v2Elo;
+    if (b.duel2v2Wins !== a.duel2v2Wins) return b.duel2v2Wins - a.duel2v2Wins;
+    if (b.bestSingle !== a.bestSingle) return b.bestSingle - a.bestSingle;
+    return a.username.localeCompare(b.username);
+  });
+
+  cachedDuel2v2RankedLb = list.map((item, idx) => ({
+    rank: idx + 1,
+    username: item.username,
+    duel2v2Elo: item.duel2v2Elo,
+    duel2v2Wins: item.duel2v2Wins,
+    duel2v2Losses: item.duel2v2Losses,
+    duel2v2Draws: item.duel2v2Draws,
+    duel2v2Matches: item.duel2v2Matches,
+    selectedSkin: item.selectedSkin,
+    avatarSkinId: item.avatarSkinId
+  }));
+  return cachedDuel2v2RankedLb;
+}
+
+/**
+ * Allows MeDonut Admin to directly set or change any player's 2v2 Ranked Duel Elo
+ * without affecting their 1v1 Ranked Duel Elo.
+ */
+function adminUpdatePlayerDuel2v2Elo(username, newElo) {
+  const cleanName = typeof username === 'string' ? username.trim() : '';
+  const uKey = cleanName.toLowerCase();
+  const user = db.users && db.users[uKey];
+  if (!user) {
+    throw new Error(`Player "${cleanName}" not found in database.`);
+  }
+  const cleanVal = Math.max(0, Math.floor(Number(newElo) || 0));
+  const oldVal = (typeof user.duel2v2Elo === 'number' && !Number.isNaN(user.duel2v2Elo)) ? user.duel2v2Elo : 1000;
+  user.duel2v2Elo = cleanVal;
+
+  logDatabaseEvent(
+    'ADMIN_2V2_ELO_CHANGE',
+    user.username,
+    `👑 MeDonut updated ${user.username}'s 2v2 Ranked Duel Elo: ${oldVal} -> ${cleanVal} ELO`,
+    { oldElo: oldVal, newElo: cleanVal, mode: '2v2' }
+  );
+  saveDatabase();
+  return {
+    username: user.username,
+    oldElo: oldVal,
+    newElo: cleanVal
+  };
+}
+
+/**
  * Allows MeDonut to manually update a player's Ranked Duels Total Points leaderboard score
  * (duelBestMatchPoints + duelMatchHighScores) cleanly in both positive and negative directions.
  */
@@ -3614,40 +4180,28 @@ function trackUserClientSignals(user, clientInfo = {}, persistIfNew = true) {
   if (cookieId && cookieId.length >= 6) {
     const res = appendUniqueLimited(user.cookieIds, cookieId, 15);
     user.cookieIds = res.list;
-    if (user.lastCookieId !== cookieId) {
-      user.lastCookieId = cookieId;
-      dirty = true;
-    }
+    user.lastCookieId = cookieId;
     if (res.changed) dirty = true;
   }
 
   if (ip && ip !== 'unknown') {
     const res = appendUniqueLimited(user.ips, ip, 15);
     user.ips = res.list;
-    if (user.lastIp !== ip) {
-      user.lastIp = ip;
-      dirty = true;
-    }
+    user.lastIp = ip;
     if (res.changed) dirty = true;
   }
 
   if (deviceId && deviceId.length >= 6) {
     const res = appendUniqueLimited(user.deviceIds, deviceId, 15);
     user.deviceIds = res.list;
-    if (user.lastDeviceId !== deviceId) {
-      user.lastDeviceId = deviceId;
-      dirty = true;
-    }
+    user.lastDeviceId = deviceId;
     if (res.changed) dirty = true;
   }
 
   if (fingerprint && fingerprint.length >= 6) {
     const res = appendUniqueLimited(user.fingerprints, fingerprint, 15);
     user.fingerprints = res.list;
-    if (user.lastFingerprint !== fingerprint) {
-      user.lastFingerprint = fingerprint;
-      dirty = true;
-    }
+    user.lastFingerprint = fingerprint;
     if (res.changed) dirty = true;
   }
 
@@ -3670,7 +4224,7 @@ function trackUserClientSignals(user, clientInfo = {}, persistIfNew = true) {
   if (dirty) {
     user.lastSignalAt = Date.now();
     if (persistIfNew) {
-      saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true });
+      saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true, deferred: true });
     }
   }
   return dirty;
@@ -4214,7 +4768,7 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
 
   if (mediaType === 'image') {
     if (!isSkinUnlockedForUser('bg_custom_image', user)) {
-      throw new Error('You must unlock "Custom Picture Background" (0.4% drop in the 1000 🪙 Case) first!');
+      throw new Error('You must unlock "Custom Picture Background" (1.0% drop in the 1000 🪙 Case) first!');
     }
     const img = payload.imageDataUrl;
     if (!validImageUrl(img)) {
@@ -5031,9 +5585,26 @@ function settleExpiredGiveaways(nowMs = Date.now(), opts = {}) {
       eligible.push(u);
     }
 
-    // Cryptographic Fisher-Yates shuffle
+    // Unbiased cryptographic Fisher-Yates shuffle (explicit 2-arg randomInt + WebCrypto rejection-sampling fallback)
+    const secureRandomInt = (maxExclusive) => {
+      if (maxExclusive <= 1) return 0;
+      if (crypto && typeof crypto.randomInt === 'function') {
+        return crypto.randomInt(0, maxExclusive);
+      }
+      if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+        const limit = Math.floor(0x100000000 / maxExclusive) * maxExclusive;
+        const buf = new Uint32Array(1);
+        let val = 0;
+        do {
+          globalThis.crypto.getRandomValues(buf);
+          val = buf[0];
+        } while (val >= limit);
+        return val % maxExclusive;
+      }
+      return Math.floor(Math.random() * maxExclusive);
+    };
     for (let i = eligible.length - 1; i > 0; i--) {
-      const j = crypto.randomInt(i + 1);
+      const j = secureRandomInt(i + 1);
       const tmp = eligible[i];
       eligible[i] = eligible[j];
       eligible[j] = tmp;
@@ -5051,7 +5622,7 @@ function settleExpiredGiveaways(nowMs = Date.now(), opts = {}) {
     gw.winners = winners;
 
     const endText = winners.length > 0
-      ? `🎉 Giveaway Ended! Winner${winners.length === 1 ? '' : 's'}: ${winners.join(', ')} — each won ${payout.toLocaleString('en-US')} 🪙 Coins!`
+      ? `🎉 Giveaway Ended (${eligible.length} entrant${eligible.length === 1 ? '' : 's'})! Winner${winners.length === 1 ? '' : 's'}: ${winners.join(', ')} — each won ${payout.toLocaleString('en-US')} 🪙 Coins!`
       : `🎁 Giveaway (${Number(gw.totalCoins || 0).toLocaleString('en-US')} 🪙) ended with 0 entrants.`;
 
     // Announce giveaway winners in Live Chat ONLY (no top-of-screen popup)
@@ -5359,6 +5930,19 @@ function mergeDatabaseSnapshotAdmin(incomingRaw, opts = {}) {
       userTouched = true;
       userDiffNotes.push(`duels ${curMatches}→${incMatches}`);
     }
+    const cur2v2Matches = Math.max(0, Math.floor(Number(curUser.duel2v2Matches) || 0));
+    const inc2v2Matches = Math.max(0, Math.floor(Number(incUser.duel2v2Matches) || 0));
+    if (inc2v2Matches > cur2v2Matches) {
+      curUser.duel2v2Matches = inc2v2Matches;
+      curUser.duel2v2Wins = Math.max(Math.floor(Number(curUser.duel2v2Wins) || 0), Math.floor(Number(incUser.duel2v2Wins) || 0));
+      curUser.duel2v2Losses = Math.max(Math.floor(Number(curUser.duel2v2Losses) || 0), Math.floor(Number(incUser.duel2v2Losses) || 0));
+      curUser.duel2v2Draws = Math.max(Math.floor(Number(curUser.duel2v2Draws) || 0), Math.floor(Number(incUser.duel2v2Draws) || 0));
+      if (Number.isFinite(Number(incUser.duel2v2Elo))) {
+        curUser.duel2v2Elo = Math.round(Number(incUser.duel2v2Elo));
+      }
+      userTouched = true;
+      userDiffNotes.push(`2v2 duels ${cur2v2Matches}→${inc2v2Matches}`);
+    }
 
     // 6. Custom background media (keep newest non-null!)
     const curMediaTs = Number(curUser.customBgUpdatedAt) || 0;
@@ -5576,6 +6160,7 @@ module.exports = {
   loadDatabase,
   saveDatabase,
   flushPendingSaveSync,
+  flushCfDatabaseIfDirty,
   restoreFromCloudBackupIfNewer,
   flushCloudBackupSyncOrNow,
   hashPassword,
@@ -5593,6 +6178,7 @@ module.exports = {
   deleteLeaderboardEntryAdmin,
   adminUpdateUserSkins,
   adminUpdatePlayerDuelElo,
+  adminUpdatePlayerDuel2v2Elo,
   adminUpdatePlayerDuelPoints,
   resetAllRecordsAdmin,
   BACKUPS_DIR,
@@ -5625,9 +6211,12 @@ module.exports = {
   getFeedbackSubmissions,
   deleteFeedbackSubmissionAdmin,
   calculateDuelEloUpdate,
+  splitDuel2v2TeamElo,
   recordDuelMatchResult,
+  recordDuel2v2MatchResult,
   getPlayerRankedDuelHistory,
   buildDuelRankedLeaderboard,
+  buildDuel2v2RankedLeaderboard,
   buildDuelHighScoreLeaderboard,
   trackUserClientSignals,
   enrichOverviewWithClientSignals,

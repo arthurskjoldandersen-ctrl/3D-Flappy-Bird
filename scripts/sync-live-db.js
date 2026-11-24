@@ -20,7 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const DEFAULT_LIVE_URL = 'https://3d-flappy-bird.arthurskjold.workers.dev';
+const DEFAULT_LIVE_URL = 'https://3d-flappy-bird.play-online.workers.dev';
 const LIVE_SERVER_URL = String(
   process.env.LIVE_SERVER_URL ||
   process.env.CLOUDFLARE_URL ||
@@ -119,7 +119,7 @@ async function syncLiveDatabase() {
     const loginRes = await httpRequest(`${LIVE_SERVER_URL}/api/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS })
+      body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS, lite: true })
     });
 
     if (loginRes.status !== 200) {
@@ -259,7 +259,14 @@ async function syncLiveDatabase() {
 
   } catch (err) {
     console.error('\n❌ SYNC FAILED:', err.message);
-    console.error('\nMake sure your Cloudflare server (' + LIVE_SERVER_URL + ') is online and reachable.');
+    if (String(err.message || '').includes('1101') || String(err.message || '').includes('worker_threw_exception')) {
+      console.error('\n💡 HINT: Cloudflare returned Error 1101 (Worker threw exception) from the deployed server.');
+      console.error('   Make sure you have uploaded/deployed the latest `src/` folder (especially `src/worker.js`)');
+      console.error('   to your GitHub repo and waited ~30 seconds for Cloudflare Workers to finish deploying,');
+      console.error('   then run `sync-live-data.bat` / `npm run sync-db` again.');
+    } else {
+      console.error('\nMake sure your Cloudflare server (' + LIVE_SERVER_URL + ') is online and reachable.');
+    }
     process.exit(1);
   }
 }

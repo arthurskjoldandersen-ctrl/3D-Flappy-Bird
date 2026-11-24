@@ -1078,7 +1078,17 @@
           return reuseCanvas._cachedTex;
         }
         const tex = new THREE.CanvasTexture(canvas);
-        if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+        if (THREE.SRGBColorSpace) {
+          tex.colorSpace = THREE.SRGBColorSpace;
+        } else if (THREE.sRGBEncoding) {
+          tex.encoding = THREE.sRGBEncoding;
+        }
+        // Disable mipmaps on animated/NPOT background canvases so GPU redraws never stall regenerating mipmaps!
+        tex.generateMipmaps = false;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
         tex.needsUpdate = true;
         canvas._cachedTex = tex;
         return tex;

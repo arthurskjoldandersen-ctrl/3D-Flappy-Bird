@@ -4942,6 +4942,151 @@ body.in-game #top-app-bar,
   margin-top: 2px !important;
 }
 
+/* 2v2 Duels UI Extensions */
+.duel-2v2-rating-row {
+  margin-top: 3px !important;
+  font-size: 0.88rem !important;
+  opacity: 0.95 !important;
+}
+
+.duel-2v2-rating-row strong {
+  color: #c4b5fd !important;
+}
+
+.duels-ranked-mode-tabs {
+  flex-wrap: wrap !important;
+}
+
+.duel-format-tag {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  padding: 3px 9px !important;
+  border-radius: 999px !important;
+  font-size: 0.69rem !important;
+  font-weight: 900 !important;
+  letter-spacing: 0.35px !important;
+  text-transform: uppercase !important;
+  white-space: nowrap !important;
+}
+
+.duel-format-tag.is-2v2 {
+  background: rgba(139, 92, 246, 0.24) !important;
+  border: 1px solid rgba(167, 139, 250, 0.7) !important;
+  color: #ddd6fe !important;
+}
+
+.duel-format-tag.is-1v1 {
+  background: rgba(56, 189, 248, 0.14) !important;
+  border: 1px solid rgba(56, 189, 248, 0.45) !important;
+  color: #7dd3fc !important;
+}
+
+.duel-team-group {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 5px !important;
+  padding: 3px 7px !important;
+  border-radius: 10px !important;
+}
+
+.duel-team-group.team-a {
+  background: rgba(37, 99, 235, 0.16) !important;
+  border: 1px solid rgba(96, 165, 250, 0.38) !important;
+}
+
+.duel-team-group.team-b {
+  background: rgba(220, 38, 38, 0.16) !important;
+  border: 1px solid rgba(248, 113, 113, 0.38) !important;
+}
+
+.duel-team-badge {
+  font-size: 0.66rem !important;
+  font-weight: 900 !important;
+  letter-spacing: 0.35px !important;
+  text-transform: uppercase !important;
+  padding: 2px 6px !important;
+  border-radius: 6px !important;
+}
+
+.duel-team-group.team-a .duel-team-badge {
+  background: rgba(59, 130, 246, 0.32) !important;
+  color: #bfdbfe !important;
+}
+
+.duel-team-group.team-b .duel-team-badge {
+  background: rgba(239, 68, 68, 0.32) !important;
+  color: #fecaca !important;
+}
+
+.btn-duel-switch-team {
+  display: inline-flex;
+  align-items: center !important;
+  gap: 5px !important;
+  padding: 7px 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid rgba(167, 139, 250, 0.65) !important;
+  background: rgba(124, 58, 237, 0.28) !important;
+  color: #ede9fe !important;
+  font-size: 0.78rem !important;
+  font-weight: 800 !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+}
+
+.btn-duel-switch-team:hover {
+  background: rgba(124, 58, 237, 0.45) !important;
+}
+
+.duel-final-team-roster {
+  display: flex;
+  flex-direction: column !important;
+  gap: 5px !important;
+  margin-top: 6px !important;
+  padding-top: 6px !important;
+  border-top: 1px dashed rgba(148, 163, 184, 0.3) !important;
+}
+
+.duel-final-teammate-row {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  padding: 5px 8px !important;
+  border-radius: 8px !important;
+  background: rgba(15, 23, 42, 0.58) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  font-size: 0.74rem !important;
+}
+
+.duel-final-teammate-top {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  color: #f8fafc !important;
+  font-weight: 800 !important;
+}
+
+.duel-final-teammate-meta {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  font-size: 0.71rem !important;
+  color: #cbd5e1 !important;
+}
+
+.duel-final-teammate-elo.positive {
+  color: #4ade80 !important;
+  font-weight: 800 !important;
+}
+
+.duel-final-teammate-elo.negative {
+  color: #f87171 !important;
+  font-weight: 800 !important;
+}
+
 .btn-duel-finish-back {
   margin-top: 6px !important;
   padding: 12px 28px !important;
@@ -10733,14 +10878,15 @@ body.draw-studio-open #btn-feedback-toggle {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
+  padding: 8px;
   pointer-events: auto !important;
 }
 
 .draw-studio-card {
-  width: min(1040px, 100%);
-  max-height: 94vh;
-  border-radius: 20px;
+  width: min(1180px, 98vw);
+  height: 96vh;
+  max-height: 96vh;
+  border-radius: 18px;
   background: #0f172a;
   color: #f8fafc;
   border: 1.5px solid rgba(56, 189, 248, 0.45);
@@ -10756,11 +10902,12 @@ body.draw-studio-open #btn-feedback-toggle {
 }
 
 .draw-studio-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 8px 14px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.22);
   flex-wrap: wrap;
 }
@@ -10835,10 +10982,11 @@ body.draw-studio-open #btn-feedback-toggle {
 }
 
 .draw-studio-toolbar {
-  padding: 10px 14px;
+  flex: 0 0 auto;
+  padding: 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   background: rgba(2, 6, 23, 0.45);
   border-bottom: 1px solid rgba(148, 163, 184, 0.18);
 }
@@ -10978,11 +11126,49 @@ body.draw-studio-open #btn-feedback-toggle {
   box-shadow: 0 0 8px rgba(250, 204, 21, 0.7);
 }
 
+.draw-guide-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.theme-light .draw-guide-toggle-btn {
+  background: #ffffff;
+  color: #334155;
+}
+
+.draw-guide-toggle-btn:hover {
+  border-color: #38bdf8;
+}
+
+.draw-guide-toggle-btn.active {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(2, 132, 199, 0.32));
+  border-color: #34d399;
+  color: #ecfdf5;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.28);
+}
+
+.theme-light .draw-guide-toggle-btn.active {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(2, 132, 199, 0.18));
+  border-color: #059669;
+  color: #065f46;
+}
+
 .draw-canvas-stage {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 220px;
-  padding: 12px 14px;
+  flex: 1 1 0%;
+  min-height: 0;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10992,18 +11178,20 @@ body.draw-studio-open #btn-feedback-toggle {
 
 .draw-canvas-frame {
   position: relative;
-  width: 100%;
-  max-width: 920px;
+  flex: 0 0 auto;
+  max-width: 100%;
+  max-height: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: 12px;
+  border-radius: 10px;
   overflow: hidden;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-  border: 2px solid rgba(56, 189, 248, 0.45);
+  border: 2px solid rgba(56, 189, 248, 0.55);
   background: #0f172a;
 }
 
 #bg-draw-main-canvas,
-#bg-draw-preview-canvas {
+#bg-draw-preview-canvas,
+#bg-draw-guide-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -11012,20 +11200,32 @@ body.draw-studio-open #btn-feedback-toggle {
   border: 0;
   border-radius: 0;
   touch-action: none;
+}
+
+#bg-draw-main-canvas {
+  z-index: 1;
   cursor: crosshair;
 }
 
 #bg-draw-preview-canvas {
+  z-index: 2;
+  pointer-events: none;
+  background: transparent;
+}
+
+#bg-draw-guide-canvas {
+  z-index: 3;
   pointer-events: none;
   background: transparent;
 }
 
 .draw-studio-footer {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 8px 14px;
   border-top: 1px solid rgba(148, 163, 184, 0.22);
   flex-wrap: wrap;
 }

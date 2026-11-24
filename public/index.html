@@ -440,29 +440,38 @@
                   <!-- Top Quick Match Bar -->
                   <div class="duels-quick-match-bar">
                     <div class="duels-my-rating-box">
-                      <span class="duels-my-rating-label">YOUR RANKED RATING</span>
+                      <span class="duels-my-rating-label">YOUR RANKED RATINGS</span>
                       <div class="duels-my-rating-val">
                         <span>🏆</span>
                         <strong id="duel-my-elo-display">1000</strong>
-                        <span class="duels-elo-unit">ELO</span>
+                        <span class="duels-elo-unit">1v1</span>
                         <span class="duels-wl-badge" id="duel-my-wl-display">0W - 0L</span>
+                      </div>
+                      <div class="duels-my-rating-val duel-2v2-rating-row">
+                        <span>👥</span>
+                        <strong id="duel-my-2v2-elo-display">1000</strong>
+                        <span class="duels-elo-unit">2v2</span>
+                        <span class="duels-wl-badge" id="duel-my-2v2-wl-display">0W - 0L</span>
                       </div>
                     </div>
                     <button type="button" class="btn-duel-quick-match" id="btn-duel-quick-match">
                       <span class="qm-icon">⚡</span>
                       <div class="qm-text">
                         <strong>Quick Match</strong>
-                        <span>Ranked ELO only • Matches closest rating</span>
+                        <span>Ranked 1v1 ELO • Matches closest rating</span>
                       </div>
                     </button>
                   </div>
 
                   <!-- MeDonut Admin Controls Bar (Visible only to MeDonut) -->
                   <div class="duel-medonut-admin-bar" id="duel-medonut-admin-bar" style="display: none;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                       <span style="font-size: 0.78rem; font-weight: 900; color: #e9d5ff;">👑 MEDONUT DUEL ADMIN:</span>
                       <button type="button" class="btn-duel-bot-action" id="btn-duel-call-bot-instant">
-                        🤖 Call Bot to Duel
+                        🤖 Call Bot (1v1)
+                      </button>
+                      <button type="button" class="btn-duel-bot-action" id="btn-duel-call-bot-2v2">
+                        🤖 Call Bots (2v2)
                       </button>
                       <button type="button" class="btn-duel-bot-action" id="btn-duel-spawn-bot-lobby">
                         🤖 Spawn Bot Lobby
@@ -479,7 +488,10 @@
                         <div class="waiting-room-sub" id="duel-waiting-room-sub">Match begins with a 3s countdown as soon as Player 2 joins!</div>
                       </div>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <button type="button" class="btn-duel-switch-team" id="btn-duel-switch-team" style="display: none;">
+                        🔄 Switch Team
+                      </button>
                       <button type="button" class="btn-duel-bot-action" id="btn-duel-call-bot-waiting" style="display: none;">
                         🤖 Call Bot
                       </button>
@@ -537,6 +549,17 @@
                       placeholder="Enter a name for your lobby..."
                       autocomplete="off"
                     />
+                    <label class="duels-form-label">Duel Format</label>
+                    <div class="duels-type-toggle" id="duel-create-format-toggle">
+                      <button type="button" class="duels-type-btn active" id="btn-duel-format-1v1" data-format="1v1">
+                        ⚔️ 1v1 Duel
+                        <span>2 Players • 1v1 Ranked ELO</span>
+                      </button>
+                      <button type="button" class="duels-type-btn" id="btn-duel-format-2v2" data-format="2v2">
+                        👥 2v2 Duel
+                        <span>4 Players (2 vs 2) • Separate 2v2 ELO</span>
+                      </button>
+                    </div>
                     <label class="duels-form-label">Match Mode</label>
                     <div class="duels-type-toggle" id="duel-create-type-toggle">
                       <button type="button" class="duels-type-btn active" id="btn-duel-type-ranked" data-type="ranked">
@@ -573,7 +596,10 @@
                 <div class="duels-ranked-layout">
                   <div class="duels-ranked-mode-tabs" role="tablist">
                     <button type="button" class="duel-ranked-mode-btn active" data-duel-ranked-mode="elo" aria-selected="true">
-                      🏆 Ranked Elo
+                      🏆 1v1 Ranked Elo
+                    </button>
+                    <button type="button" class="duel-ranked-mode-btn" data-duel-ranked-mode="elo_2v2" aria-selected="false">
+                      👥 2v2 Ranked Elo
                     </button>
                     <button type="button" class="duel-ranked-mode-btn" data-duel-ranked-mode="points" aria-selected="false">
                       🔥 Most Points (1 Game)
@@ -1458,6 +1484,7 @@
                 <span>🪙 Duel Coins</span>
                 <strong id="duel-final-p1-coins">+0 🪙</strong>
               </div>
+              <div class="duel-final-team-roster" id="duel-final-p1-team-roster" style="display: none;"></div>
             </div>
           </div>
 
@@ -1492,6 +1519,7 @@
                 <span>🪙 Duel Coins</span>
                 <strong id="duel-final-p2-coins">+0 🪙</strong>
               </div>
+              <div class="duel-final-team-roster" id="duel-final-p2-team-roster" style="display: none;"></div>
             </div>
           </div>
         </div>
@@ -1850,6 +1878,9 @@
               <option value="solid_black">⬛ Pitch Black</option>
             </select>
           </label>
+          <button type="button" class="draw-guide-toggle-btn active" id="btn-draw-mountain-guide" aria-pressed="true" title="Show/hide where the 3D mountains, hills, ground &amp; screen crop sit on your drawing (never saved onto your art)">
+            🏔️ Mountain Guide: ON
+          </button>
         </div>
 
         <!-- Color Picker + 18 Pro Swatches -->
@@ -1881,11 +1912,12 @@
         </div>
       </div>
 
-      <!-- 16:9 Full HD (1920x1080) Interactive Drawing Canvas Stage -->
+      <!-- 16:9 Full HD (1920x1080) Interactive Drawing Canvas Stage (100% Unclipped) -->
       <div class="draw-canvas-stage" id="draw-canvas-stage">
-        <div class="draw-canvas-frame">
+        <div class="draw-canvas-frame" id="draw-canvas-frame">
           <canvas id="bg-draw-main-canvas" width="1920" height="1080"></canvas>
           <canvas id="bg-draw-preview-canvas" width="1920" height="1080"></canvas>
+          <canvas id="bg-draw-guide-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
         </div>
       </div>
 

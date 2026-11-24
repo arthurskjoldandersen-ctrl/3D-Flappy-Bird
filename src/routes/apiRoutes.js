@@ -31,6 +31,7 @@ const {
   deleteLeaderboardEntryAdmin,
   adminUpdateUserSkins,
   adminUpdatePlayerDuelElo,
+  adminUpdatePlayerDuel2v2Elo,
   adminUpdatePlayerDuelPoints,
   resetAllRecordsAdmin,
   formatReadableTimestamp,
@@ -58,8 +59,10 @@ const {
   deleteFeedbackSubmissionAdmin,
   calculateDuelEloUpdate,
   recordDuelMatchResult,
+  recordDuel2v2MatchResult,
   getPlayerRankedDuelHistory,
   buildDuelRankedLeaderboard,
+  buildDuel2v2RankedLeaderboard,
   buildDuelHighScoreLeaderboard,
   trackUserClientSignals,
   enrichOverviewWithClientSignals,
@@ -160,6 +163,10 @@ const IS_CF_WORKER = Boolean(
   typeof globalThis !== 'undefined' &&
   (globalThis.__FLAPPY_CF_WORKER__ || (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'))
 );
+
+function isCfWorker() {
+  return IS_CF_WORKER || Boolean(typeof globalThis !== 'undefined' && globalThis.__FLAPPY_CF_WORKER__);
+}
 
 let BIRD_SKINS_LIST = [];
 try {
@@ -332,13 +339,41 @@ function recomputeDuelPlayerPoints(p) {
   return p.totalPoints;
 }
 
-function createDuelPlayerSlot(identity, slotId, clientInfo = null) {
+function normalizeDuelFormat(raw) {
+  return String(raw || '').toLowerCase() === '2v2' ? '2v2' : '1v1';
+}
+
+function getDuelMaxPlayers(lobby) {
+  return (lobby && lobby.format === '2v2') ? 4 : 2;
+}
+
+function pickOpenDuelTeam(lobby, requestedTeam = null) {
+  const players = (lobby && Array.isArray(lobby.players)) ? lobby.players : [];
+  if (!lobby || lobby.format !== '2v2') {
+    return players.length === 0 ? 'a' : 'b';
+  }
+  const countA = players.filter(p => p && p.team !== 'b').length;
+  const countB = players.filter(p => p && p.team === 'b').length;
+  const req = String(requestedTeam || '').toLowerCase();
+  if (req === 'a' && countA < 2) return 'a';
+  if (req === 'b' && countB < 2) return 'b';
+  return countA <= countB ? 'a' : 'b';
+}
+
+function createDuelPlayerSlot(identity, slotId, clientInfo = null, opts = {}) {
   const now = Date.now();
+  const format = normalizeDuelFormat(opts.format);
+  const rawElo = typeof opts.eloOverride === 'number'
+    ? opts.eloOverride
+    : (format === '2v2'
+      ? (typeof identity.duel2v2Elo === 'number' ? identity.duel2v2Elo : 1000)
+      : (typeof identity.duelElo === 'number' ? identity.duelElo : 1000));
   return {
     slotId: String(slotId || identity.clientId || identity.usernameKey || crypto.randomBytes(6).toString('hex')),
     username: identity.username,
     usernameKey: identity.usernameKey,
-    elo: typeof identity.duelElo === 'number' ? identity.duelElo : 1000,
+    team: opts.team === 'b' ? 'b' : 'a',
+    elo: Number.isFinite(rawElo) ? rawElo : 1000,
     selectedSkin: identity.selectedSkin || 'classic',
     selectedPipeSkin: identity.selectedPipeSkin || 'classic_pipe',
     avatarSkinId: identity.avatarSkinId || identity.selectedSkin || 'classic',
@@ -386,14 +421,15 @@ function startDuelCountdownForRound(lobby, roundIndex, startTimestamp = null) {
     if (!p.rounds[rKey]) {
       p.rounds[rKey] = { rawScore: 0, weightedScore: 0, multiplier: DUEL_MULTIPLIERS[rKey] || 1, finished: false };
     }
+    const alreadyLeft = Boolean(p.leftMatch || p.forfeited);
     p.rounds[rKey].rawScore = 0;
     p.rounds[rKey].weightedScore = 0;
-    p.rounds[rKey].finished = false;
+    p.rounds[rKey].finished = alreadyLeft;
     p.live.birdY = SIM_CONFIG.birdStartY || 5.5;
     p.live.birdVelocityY = 0;
     p.live.rotZ = 0;
     p.live.score = 0;
-    p.live.alive = true;
+    p.live.alive = !alreadyLeft;
     p.live.pipes = [];
     p.live.speed = 0;
     p.live.updatedAt = now;
@@ -408,6 +444,122 @@ function finalizeDuelLobbyMatch(lobby, options = {}) {
   const now = Date.now();
   lobby.status = 'finished';
   lobby.finishedAt = now;
+
+  if (lobby.format === '2v2') {
+    for (const p of (lobby.players || [])) {
+      if (p) recomputeDuelPlayerPoints(p);
+    }
+    const teamA = (lobby.players || []).filter(p => p && p.team !== 'b');
+    const teamB = (lobby.players || []).filter(p => p && p.team === 'b');
+    if (teamA.length === 0 || teamB.length === 0) return;
+
+    const teamPointsA = teamA.reduce((s, p) => s + (p.totalPoints || 0), 0);
+    const teamPointsB = teamB.reduce((s, p) => s + (p.totalPoints || 0), 0);
+    const forcedWinnerTeam = (options.forcedWinnerTeam === 'a' || options.forcedWinnerTeam === 'b')
+      ? options.forcedWinnerTeam
+      : null;
+    const isForfeit = Boolean(forcedWinnerTeam);
+
+    const res2v2 = recordDuel2v2MatchResult(
+      teamA.map(p => ({
+        slotId: p.slotId,
+        username: p.username,
+        usernameKey: p.usernameKey,
+        isBot: Boolean(p.isBot),
+        elo: p.elo,
+        points: p.totalPoints || 0,
+        rounds: p.rounds
+      })),
+      teamB.map(p => ({
+        slotId: p.slotId,
+        username: p.username,
+        usernameKey: p.usernameKey,
+        isBot: Boolean(p.isBot),
+        elo: p.elo,
+        points: p.totalPoints || 0,
+        rounds: p.rounds
+      })),
+      teamPointsA,
+      teamPointsB,
+      {
+        isFriendly: Boolean(lobby.isFriendly),
+        forcedWinner: forcedWinnerTeam,
+        forfeit: isForfeit
+      }
+    );
+
+    const mapResultPlayer = (p) => {
+      const r = (res2v2 && res2v2.bySlot && res2v2.bySlot[p.slotId]) || {
+        oldElo: p.elo || 1000,
+        newElo: p.elo || 1000,
+        delta: 0,
+        contributionPct: 50,
+        coinsEarned: 0
+      };
+      p.oldElo = r.oldElo;
+      p.newElo = r.newElo;
+      p.eloDelta = r.delta;
+      p.elo = r.newElo;
+      p.contributionPct = typeof r.contributionPct === 'number' ? r.contributionPct : 50;
+      p.coinsEarned = r.coinsEarned || 0;
+      return {
+        slotId: p.slotId,
+        username: p.username,
+        team: p.team || 'a',
+        isBot: Boolean(p.isBot),
+        forfeited: Boolean(p.forfeited),
+        oldElo: p.oldElo,
+        newElo: p.newElo,
+        eloDelta: p.eloDelta,
+        contributionPct: p.contributionPct,
+        coinsEarned: p.coinsEarned,
+        totalPoints: p.totalPoints || 0,
+        rounds: p.rounds
+      };
+    };
+
+    const teamARes = teamA.map(mapResultPlayer);
+    const teamBRes = teamB.map(mapResultPlayer);
+    const winnerTeam = forcedWinnerTeam || (teamPointsA > teamPointsB ? 'a' : (teamPointsB > teamPointsA ? 'b' : 'draw'));
+    const isDraw = winnerTeam === 'draw';
+    const teamALabel = teamA.map(p => p.username).join(' & ') || 'Team A';
+    const teamBLabel = teamB.map(p => p.username).join(' & ') || 'Team B';
+    const winnerUsername = isDraw
+      ? null
+      : (winnerTeam === 'a' ? `Team A (${teamALabel})` : `Team B (${teamBLabel})`);
+
+    lobby.result = {
+      format: '2v2',
+      winnerTeam,
+      winnerSlotId: null,
+      winnerUsername,
+      isDraw,
+      forfeit: isForfeit,
+      forfeitedUsername: options.forfeitedUsername || null,
+      forfeitReason: isForfeit ? (options.reason || 'Closed Tab / Disconnected') : null,
+      isFriendly: Boolean(lobby.isFriendly),
+      finishedAt: now,
+      teamA: {
+        team: 'a',
+        label: teamALabel,
+        avgElo: res2v2.avgEloA,
+        teamEloDelta: typeof res2v2.teamEloDeltaA === 'number' ? res2v2.teamEloDeltaA : 0,
+        totalPoints: teamPointsA,
+        players: teamARes
+      },
+      teamB: {
+        team: 'b',
+        label: teamBLabel,
+        avgElo: res2v2.avgEloB,
+        teamEloDelta: typeof res2v2.teamEloDeltaB === 'number' ? res2v2.teamEloDeltaB : 0,
+        totalPoints: teamPointsB,
+        players: teamBRes
+      },
+      p1: teamARes[0] || null,
+      p2: teamBRes[0] || null
+    };
+    return;
+  }
 
   const p1 = lobby.players[0];
   const p2 = lobby.players[1];
@@ -471,6 +623,7 @@ function finalizeDuelLobbyMatch(lobby, options = {}) {
   p2.coinsEarned = eloRes.coinsEarnedB || 0;
 
   lobby.result = {
+    format: '1v1',
     winnerSlotId,
     winnerUsername,
     isDraw,
@@ -682,6 +835,35 @@ function stepDuelBotSimulation(bot, lobby, rKey, now, humanFinishedForMs) {
 
 function forfeitDuelPlayer(lobby, leaver, reason = 'Closed Tab / Disconnected') {
   if (!lobby || !leaver || lobby.status === 'waiting' || lobby.status === 'finished') return false;
+  if (lobby.format === '2v2') {
+    leaver.leftMatch = true;
+    leaver.forfeited = true;
+    if (leaver.live) leaver.live.alive = false;
+    for (const rk of DUEL_ROUNDS) {
+      if (leaver.rounds && leaver.rounds[rk]) leaver.rounds[rk].finished = true;
+    }
+    const leaverTeam = leaver.team === 'b' ? 'b' : 'a';
+    const oppTeam = leaverTeam === 'a' ? 'b' : 'a';
+    const sameTeamRemaining = (lobby.players || []).filter(p => p && (p.team === 'b' ? 'b' : 'a') === leaverTeam && !p.leftMatch && !p.forfeited);
+    if (sameTeamRemaining.length === 0) {
+      for (const p of (lobby.players || [])) {
+        if (!p) continue;
+        for (const rk of DUEL_ROUNDS) {
+          if (p.rounds && p.rounds[rk]) p.rounds[rk].finished = true;
+        }
+      }
+      finalizeDuelLobbyMatch(lobby, { forcedWinnerTeam: oppTeam, forfeitedUsername: leaver.username, reason });
+      logDatabaseEvent(
+        'DUEL_FORFEIT',
+        leaver.username,
+        `🏳️ ${leaver.username} forfeited 2v2 Duel (${reason}) — Team ${oppTeam.toUpperCase()} awarded victory`,
+        { lobbyId: lobby.id, format: '2v2', leaver: leaver.username, winnerTeam: oppTeam, reason }
+      );
+      saveDatabase(false);
+    }
+    return true;
+  }
+
   const winner = (lobby.players || []).find(p => p && p !== leaver) || null;
   leaver.leftMatch = true;
   leaver.forfeited = true;
@@ -707,6 +889,7 @@ function forfeitDuelPlayer(lobby, leaver, reason = 'Closed Tab / Disconnected') 
 function advanceDuelLobbyClock(lobby) {
   if (!lobby) return;
   const now = Date.now();
+  const maxPlayers = getDuelMaxPlayers(lobby);
 
   if (lobby.spectators && lobby.spectators instanceof Map) {
     for (const [specId, spec] of lobby.spectators.entries()) {
@@ -719,18 +902,34 @@ function advanceDuelLobbyClock(lobby) {
   // Detect tab-close / silent disconnect forfeit during active countdown, playing, or round summary
   if (lobby.status === 'countdown' || lobby.status === 'playing' || lobby.status === 'round_summary') {
     if (!lobby.matchStartedAt) lobby.matchStartedAt = lobby.countdownStartedAt || now;
-    const p1 = lobby.players[0];
-    const p2 = lobby.players[1];
-    if (p1 && p2 && (now - lobby.matchStartedAt > 15000)) {
-      const p1Silent = !p1.isBot && (now - (p1.lastHeartbeat || lobby.createdAt || now) > 15000);
-      const p2Silent = !p2.isBot && (now - (p2.lastHeartbeat || lobby.createdAt || now) > 15000);
-      if (p1Silent && !p2Silent) {
-        forfeitDuelPlayer(lobby, p1, 'Disconnected Mid-Match');
-        return;
-      }
-      if (p2Silent && !p1Silent) {
-        forfeitDuelPlayer(lobby, p2, 'Disconnected Mid-Match');
-        return;
+    if (now - lobby.matchStartedAt > 15000) {
+      if (lobby.format === '2v2') {
+        const activeHumans = (lobby.players || []).filter(p => p && !p.isBot && !p.leftMatch && !p.forfeited);
+        const anyResponsive = activeHumans.some(p => (now - (p.lastHeartbeat || lobby.createdAt || now)) <= 15000) ||
+          (lobby.players || []).some(p => p && p.isBot);
+        if (anyResponsive) {
+          for (const p of activeHumans) {
+            if (now - (p.lastHeartbeat || lobby.createdAt || now) > 15000) {
+              forfeitDuelPlayer(lobby, p, 'Disconnected Mid-Match');
+              if (lobby.status === 'finished') return;
+            }
+          }
+        }
+      } else {
+        const p1 = lobby.players[0];
+        const p2 = lobby.players[1];
+        if (p1 && p2) {
+          const p1Silent = !p1.isBot && (now - (p1.lastHeartbeat || lobby.createdAt || now) > 15000);
+          const p2Silent = !p2.isBot && (now - (p2.lastHeartbeat || lobby.createdAt || now) > 15000);
+          if (p1Silent && !p2Silent) {
+            forfeitDuelPlayer(lobby, p1, 'Disconnected Mid-Match');
+            return;
+          }
+          if (p2Silent && !p1Silent) {
+            forfeitDuelPlayer(lobby, p2, 'Disconnected Mid-Match');
+            return;
+          }
+        }
       }
     }
   }
@@ -751,7 +950,8 @@ function advanceDuelLobbyClock(lobby) {
       lobby.status = 'playing';
       lobby.roundStartedAt = lobby.countdownEndsAt || now;
       for (const p of lobby.players) {
-        p.live.alive = true;
+        const alreadyLeft = Boolean(p.leftMatch || p.forfeited);
+        p.live.alive = !alreadyLeft;
         p.live.score = 0;
         p.live.birdY = SIM_CONFIG.birdStartY || 5.5;
         p.live.updatedAt = now;
@@ -761,43 +961,42 @@ function advanceDuelLobbyClock(lobby) {
 
   if (lobby.status === 'playing') {
     const rKey = lobby.currentRound || 'easy';
-    const p1 = lobby.players[0];
-    const p2 = lobby.players[1];
+    const players = lobby.players || [];
+
+    // Compute how long all human players have already been finished in this round
+    const humans = players.filter(p => p && !p.isBot && !p.leftMatch && !p.forfeited);
+    const allHumansFinished = humans.length > 0 && humans.every(h => h.rounds && h.rounds[rKey] && h.rounds[rKey].finished);
+    let latestHumanFinishAt = 0;
+    if (allHumansFinished) {
+      for (const h of humans) {
+        if (h.roundFinishedAt && h.roundFinishedAt > latestHumanFinishAt) {
+          latestHumanFinishAt = h.roundFinishedAt;
+        }
+      }
+    }
+    const humanFinishedForMs = (allHumansFinished && latestHumanFinishAt > 0) ? (now - latestHumanFinishAt) : 0;
 
     // Simulate AI Bots in real-time using deterministic 60Hz Flappy Bird physics
-    for (let idx = 0; idx < lobby.players.length; idx++) {
-      const bot = lobby.players[idx];
-      if (!bot || !bot.isBot || bot.rounds[rKey].finished) continue;
+    for (let idx = 0; idx < players.length; idx++) {
+      const bot = players[idx];
+      if (!bot || !bot.isBot || !bot.rounds[rKey] || bot.rounds[rKey].finished) continue;
       bot.lastHeartbeat = now;
-      const other = lobby.players[idx === 0 ? 1 : 0];
-      const humanFinishedForMs = (other && !other.isBot && other.rounds[rKey].finished && other.roundFinishedAt)
-        ? (now - other.roundFinishedAt)
-        : 0;
       stepDuelBotSimulation(bot, lobby, rKey, now, humanFinishedForMs);
     }
 
-    if (p1 && p2) {
-      // Auto-complete stalled player if one player finished and the other hasn't sent a heartbeat for 15s,
-      // OR if a human player has stopped sending heartbeats for > 45s in the middle of a round
-      if (p1.rounds[rKey].finished && !p2.rounds[rKey].finished && (!p2.isBot && (now - p2.lastHeartbeat > 15000))) {
-        p2.rounds[rKey].finished = true;
-        p2.live.alive = false;
-        recomputeDuelPlayerPoints(p2);
-      } else if (p2.rounds[rKey].finished && !p1.rounds[rKey].finished && (!p1.isBot && (now - p1.lastHeartbeat > 15000))) {
-        p1.rounds[rKey].finished = true;
-        p1.live.alive = false;
-        recomputeDuelPlayerPoints(p1);
-      } else if (!p2.isBot && !p2.rounds[rKey].finished && (now - p2.lastHeartbeat > 45000)) {
-        p2.rounds[rKey].finished = true;
-        p2.live.alive = false;
-        recomputeDuelPlayerPoints(p2);
-      } else if (!p1.isBot && !p1.rounds[rKey].finished && (now - p1.lastHeartbeat > 45000)) {
-        p1.rounds[rKey].finished = true;
-        p1.live.alive = false;
-        recomputeDuelPlayerPoints(p1);
+    if (players.length >= maxPlayers) {
+      const anyFinished = players.some(p => p && p.rounds[rKey] && p.rounds[rKey].finished);
+      for (const p of players) {
+        if (!p || p.isBot || !p.rounds[rKey] || p.rounds[rKey].finished) continue;
+        const silentMs = now - (p.lastHeartbeat || lobby.createdAt || now);
+        if ((anyFinished && silentMs > 15000) || silentMs > 45000) {
+          p.rounds[rKey].finished = true;
+          p.live.alive = false;
+          recomputeDuelPlayerPoints(p);
+        }
       }
 
-      if (p1.rounds[rKey].finished && p2.rounds[rKey].finished) {
+      if (players.every(p => p && p.rounds[rKey] && p.rounds[rKey].finished)) {
         lobby.status = 'round_summary';
         lobby.summaryStartedAt = now;
         lobby.summaryEndsAt = now + 3500;
@@ -815,8 +1014,11 @@ const DUEL_BOT_PROFILES = [
   { name: '🤖 HyperFlap_Bot', skin: 'emerald', pipe: 'jade_pipe' }
 ];
 
-function createDuelBotSlot(referenceElo = 1000) {
-  const profile = DUEL_BOT_PROFILES[Math.floor(Math.random() * DUEL_BOT_PROFILES.length)];
+function createDuelBotSlot(referenceElo = 1000, opts = {}) {
+  const usedNames = opts.usedNames instanceof Set ? opts.usedNames : new Set();
+  const candidates = DUEL_BOT_PROFILES.filter(pr => !usedNames.has(pr.name));
+  const pool = candidates.length > 0 ? candidates : DUEL_BOT_PROFILES;
+  const profile = pool[Math.floor(Math.random() * pool.length)];
   const botElo = Math.max(400, Math.round((Number(referenceElo) || 1000) + (Math.random() * 160 - 80)));
   const botId = 'bot_' + crypto.randomBytes(5).toString('hex');
   const slot = createDuelPlayerSlot({
@@ -824,10 +1026,11 @@ function createDuelBotSlot(referenceElo = 1000) {
     username: profile.name,
     usernameKey: botId,
     duelElo: botElo,
+    duel2v2Elo: botElo,
     selectedSkin: profile.skin,
     selectedPipeSkin: profile.pipe,
     avatarSkinId: profile.skin
-  }, botId);
+  }, botId, null, { team: opts.team === 'b' ? 'b' : 'a', format: opts.format || '1v1', eloOverride: botElo });
   slot.isBot = true;
   slot.botPhase = Math.random() * Math.PI * 2;
   slot.botTargets = {
@@ -843,6 +1046,8 @@ function serializeDuelLobby(lobby, includeLivePipes = false) {
   if (!lobby) return null;
   advanceDuelLobbyClock(lobby);
   const now = Date.now();
+  const format = normalizeDuelFormat(lobby.format);
+  const maxPlayers = getDuelMaxPlayers(lobby);
   const countdownRemainingMs = lobby.status === 'countdown'
     ? Math.max(0, (lobby.countdownEndsAt || now) - now)
     : 0;
@@ -850,9 +1055,43 @@ function serializeDuelLobby(lobby, includeLivePipes = false) {
     ? Math.max(0, (lobby.summaryEndsAt || now) - now)
     : 0;
 
+  const serializedPlayers = (lobby.players || []).map((p, idx) => ({
+    slotId: p.slotId,
+    username: p.username,
+    usernameKey: p.usernameKey,
+    team: p.team || (idx % 2 === 0 ? 'a' : 'b'),
+    isBot: Boolean(p.isBot),
+    forfeited: Boolean(p.forfeited),
+    elo: p.elo,
+    oldElo: p.oldElo,
+    newElo: p.newElo,
+    eloDelta: p.eloDelta,
+    coinsEarned: p.coinsEarned || 0,
+    selectedSkin: p.selectedSkin || 'classic',
+    selectedPipeSkin: p.selectedPipeSkin || 'classic_pipe',
+    avatarSkinId: p.avatarSkinId || p.selectedSkin || 'classic',
+    totalPoints: p.totalPoints || 0,
+    rounds: p.rounds,
+    live: {
+      birdY: p.live.birdY,
+      birdVelocityY: p.live.birdVelocityY,
+      rotZ: p.live.rotZ,
+      score: p.live.score,
+      alive: p.live.alive,
+      speed: p.live.speed || 0,
+      pipes: includeLivePipes ? (p.live.pipes || []) : [],
+      updatedAt: p.live.updatedAt
+    }
+  }));
+
+  const teamAPoints = serializedPlayers.filter(p => p.team !== 'b').reduce((s, p) => s + (p.totalPoints || 0), 0);
+  const teamBPoints = serializedPlayers.filter(p => p.team === 'b').reduce((s, p) => s + (p.totalPoints || 0), 0);
+
   return {
     id: lobby.id,
     name: lobby.name,
+    format,
+    maxPlayers,
     isFriendly: Boolean(lobby.isFriendly),
     hasPassword: Boolean(lobby.isFriendly && lobby.password),
     status: lobby.status,
@@ -867,31 +1106,9 @@ function serializeDuelLobby(lobby, includeLivePipes = false) {
     countdownRemainingMs,
     summaryRemainingMs,
     spectatorCount: lobby.spectators ? lobby.spectators.size : 0,
-    players: (lobby.players || []).map(p => ({
-      slotId: p.slotId,
-      username: p.username,
-      usernameKey: p.usernameKey,
-      isBot: Boolean(p.isBot),
-      elo: p.elo,
-      oldElo: p.oldElo,
-      newElo: p.newElo,
-      eloDelta: p.eloDelta,
-      selectedSkin: p.selectedSkin || 'classic',
-      selectedPipeSkin: p.selectedPipeSkin || 'classic_pipe',
-      avatarSkinId: p.avatarSkinId || p.selectedSkin || 'classic',
-      totalPoints: p.totalPoints || 0,
-      rounds: p.rounds,
-      live: {
-        birdY: p.live.birdY,
-        birdVelocityY: p.live.birdVelocityY,
-        rotZ: p.live.rotZ,
-        score: p.live.score,
-        alive: p.live.alive,
-        speed: p.live.speed || 0,
-        pipes: includeLivePipes ? (p.live.pipes || []) : [],
-        updatedAt: p.live.updatedAt
-      }
-    })),
+    teamAPoints,
+    teamBPoints,
+    players: serializedPlayers,
     result: lobby.result || null
   };
 }
@@ -913,9 +1130,9 @@ function shouldPruneDuelLobby(lobby, now = Date.now()) {
     return true;
   }
   if (lobby.status === 'waiting') {
-    const host = lobby.players && lobby.players[0];
-    if (!host) return true;
-    if (!host.isBot && (now - (host.lastHeartbeat || lobby.createdAt || now) > DUEL_WAITING_STALE_MS)) {
+    if (!lobby.players || lobby.players.length === 0) return true;
+    const humans = lobby.players.filter(p => p && !p.isBot);
+    if (humans.length > 0 && humans.every(h => (now - (h.lastHeartbeat || lobby.createdAt || now)) > DUEL_WAITING_STALE_MS)) {
       return true;
     }
     return false;
@@ -1165,7 +1382,7 @@ function isMeDonutAdmin(req) {
 let CACHED_LAN_ADDRESSES = null;
 function getLocalAddresses() {
   if (CACHED_LAN_ADDRESSES) return CACHED_LAN_ADDRESSES;
-  if (IS_CF_WORKER) {
+  if (isCfWorker()) {
     CACHED_LAN_ADDRESSES = [];
     return CACHED_LAN_ADDRESSES;
   }
@@ -1211,6 +1428,10 @@ function formatClientUserPayload(u) {
     duelWins: u.duelWins || 0,
     duelLosses: u.duelLosses || 0,
     duelMatches: u.duelMatches || 0,
+    duel2v2Elo: typeof u.duel2v2Elo === 'number' ? u.duel2v2Elo : 1000,
+    duel2v2Wins: u.duel2v2Wins || 0,
+    duel2v2Losses: u.duel2v2Losses || 0,
+    duel2v2Matches: u.duel2v2Matches || 0,
     duelCoins: Math.round(Number(u.duelCoins) || 0),
     records: u.records,
     recordsVersion: Number(u.recordsVersion) || 0,
@@ -1575,7 +1796,8 @@ async function handleApiRequest(req, res, pathname, port) {
       } : null,
       adminSettings: {
         blockDuelEloGapOver150: Boolean(db.adminSettings && db.adminSettings.blockDuelEloGapOver150)
-      }
+      },
+      storageWriteLimited: Boolean(typeof globalThis !== 'undefined' && globalThis.__FLAPPY_CF_WRITE_LIMITED__)
     }, setCookies, { noGzip: true });
   }
 
@@ -1750,6 +1972,11 @@ async function handleApiRequest(req, res, pathname, port) {
       duelLosses: 0,
       duelDraws: 0,
       duelMatches: 0,
+      duel2v2Elo: 1000,
+      duel2v2Wins: 0,
+      duel2v2Losses: 0,
+      duel2v2Draws: 0,
+      duel2v2Matches: 0,
       duelCoins: 0,
       records: initialRecords,
       recordTimestamps: { easy: now, medium: now, hard: now, extreme: now }
@@ -1785,7 +2012,7 @@ async function handleApiRequest(req, res, pathname, port) {
 
   // 3. Password Login
   if (req.method === 'POST' && pathname === '/api/login') {
-    const { username, password } = await readJsonBody(req);
+    const { username, password, lite } = await readJsonBody(req);
     const cleanName = typeof username === 'string' ? username.trim().replace(/\s+/g, ' ') : '';
     const cleanPass = typeof password === 'string' ? password : '';
     const usernameKey = cleanName.toLowerCase();
@@ -1795,11 +2022,12 @@ async function handleApiRequest(req, res, pathname, port) {
       return sendJSON(res, 401, { error: 'Account not found. Check your username or Register!' });
     }
 
-    const computedHash = hashPassword(cleanPass, user.salt);
-    const validPass = crypto.timingSafeEqual(
-      Buffer.from(computedHash, 'hex'),
-      Buffer.from(user.passwordHash, 'hex')
-    );
+    const computedHash = hashPassword(cleanPass, String(user.salt || ''));
+    const bufComputed = Buffer.from(computedHash, 'hex');
+    const bufStored = Buffer.from(String(user.passwordHash || ''), 'hex');
+    const validPass = bufComputed.length > 0 &&
+      bufComputed.length === bufStored.length &&
+      crypto.timingSafeEqual(bufComputed, bufStored);
     if (!validPass) {
       return sendJSON(res, 401, { error: 'Incorrect password.' });
     }
@@ -1848,6 +2076,13 @@ async function handleApiRequest(req, res, pathname, port) {
     if (parseCookies(req).f3d_ban) {
       loginSetCookies.push(buildClearBanCookie());
     }
+    if (lite) {
+      return sendJSON(res, 200, {
+        ok: true,
+        token,
+        username: user.username
+      }, loginSetCookies, { noGzip: true });
+    }
     return sendJSON(res, 200, {
       token,
       user: formatClientUserPayload(user),
@@ -1867,7 +2102,7 @@ async function handleApiRequest(req, res, pathname, port) {
     if (auth && db.sessions[auth.token]) {
       delete db.sessions[auth.token];
       logDatabaseEvent('LOGOUT', auth.user.username, `🚪 ${auth.user.username} logged out`);
-      saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true });
+      saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
     }
     return sendJSON(res, 200, { ok: true });
   }
@@ -2082,6 +2317,11 @@ async function handleApiRequest(req, res, pathname, port) {
           duelLosses: user.duelLosses || 0,
           duelDraws: user.duelDraws || 0,
           duelMatches: user.duelMatches || 0,
+          duel2v2Elo: typeof user.duel2v2Elo === 'number' ? user.duel2v2Elo : 1000,
+          duel2v2Wins: user.duel2v2Wins || 0,
+          duel2v2Losses: user.duel2v2Losses || 0,
+          duel2v2Draws: user.duel2v2Draws || 0,
+          duel2v2Matches: user.duel2v2Matches || 0,
           duelBestMatchPoints: Number(user.duelBestMatchPoints) || 0
         },
         rankedDuelHistory: getPlayerRankedDuelHistory(user.username, 30)
@@ -2272,6 +2512,7 @@ async function handleApiRequest(req, res, pathname, port) {
         activeAllTimeLbSkins: getUserActiveAllTimeLbSkins(auth.user),
         duelCoins: Math.floor(Number(auth.user.duelCoins) || 0),
         duelElo: typeof auth.user.duelElo === 'number' ? auth.user.duelElo : 1000,
+        duel2v2Elo: typeof auth.user.duel2v2Elo === 'number' ? auth.user.duel2v2Elo : 1000,
         records: auth.user.records || {},
         recordsVersion: Number(auth.user.recordsVersion) || 0,
         extremeAccessGranted: Boolean(auth.user.extremeAccessGranted),
@@ -2515,6 +2756,10 @@ async function handleApiRequest(req, res, pathname, port) {
           duelWins: u.duelWins || 0,
           duelLosses: u.duelLosses || 0,
           duelMatches: u.duelMatches || 0,
+          duel2v2Elo: typeof u.duel2v2Elo === 'number' ? u.duel2v2Elo : 1000,
+          duel2v2Wins: u.duel2v2Wins || 0,
+          duel2v2Losses: u.duel2v2Losses || 0,
+          duel2v2Matches: u.duel2v2Matches || 0,
           duelCoins: Math.round(Number(u.duelCoins) || 0),
           selectedSkin: body.selectedSkin || u.selectedSkin || 'classic',
           selectedPipeSkin: body.selectedPipeSkin || u.selectedPipeSkin || 'classic_pipe',
@@ -2533,6 +2778,10 @@ async function handleApiRequest(req, res, pathname, port) {
         duelWins: existingUser ? (existingUser.duelWins || 0) : 0,
         duelLosses: existingUser ? (existingUser.duelLosses || 0) : 0,
         duelMatches: existingUser ? (existingUser.duelMatches || 0) : 0,
+        duel2v2Elo: (existingUser && typeof existingUser.duel2v2Elo === 'number') ? existingUser.duel2v2Elo : 1000,
+        duel2v2Wins: existingUser ? (existingUser.duel2v2Wins || 0) : 0,
+        duel2v2Losses: existingUser ? (existingUser.duel2v2Losses || 0) : 0,
+        duel2v2Matches: existingUser ? (existingUser.duel2v2Matches || 0) : 0,
         duelCoins: existingUser ? Math.round(Number(existingUser.duelCoins) || 0) : 0,
         selectedSkin: body.selectedSkin || (existingUser && existingUser.selectedSkin) || 'classic',
         selectedPipeSkin: body.selectedPipeSkin || (existingUser && existingUser.selectedPipeSkin) || 'classic_pipe',
@@ -2541,6 +2790,43 @@ async function handleApiRequest(req, res, pathname, port) {
     };
 
     const caller = resolveCaller();
+
+    const buildMyDuelStatsPayload = (rankedLb, ranked2v2Lb, highScoreLb) => {
+      const myRankEntry = (rankedLb || []).find(r => r.username.toLowerCase() === caller.usernameKey);
+      const my2v2Entry = (ranked2v2Lb || []).find(r => r.username.toLowerCase() === caller.usernameKey);
+      const myHighEntry = (highScoreLb || []).find(r => r.username.toLowerCase() === caller.usernameKey);
+      return {
+        username: caller.username,
+        duelElo: myRankEntry ? myRankEntry.duelElo : caller.duelElo,
+        duelWins: myRankEntry ? myRankEntry.duelWins : caller.duelWins,
+        duelLosses: myRankEntry ? myRankEntry.duelLosses : caller.duelLosses,
+        duelMatches: myRankEntry ? myRankEntry.duelMatches : caller.duelMatches,
+        rank: myRankEntry ? myRankEntry.rank : null,
+        duel2v2Elo: my2v2Entry ? my2v2Entry.duel2v2Elo : caller.duel2v2Elo,
+        duel2v2Wins: my2v2Entry ? my2v2Entry.duel2v2Wins : caller.duel2v2Wins,
+        duel2v2Losses: my2v2Entry ? my2v2Entry.duel2v2Losses : caller.duel2v2Losses,
+        duel2v2Matches: my2v2Entry ? my2v2Entry.duel2v2Matches : caller.duel2v2Matches,
+        rank2v2: my2v2Entry ? my2v2Entry.rank : null,
+        duelCoins: Math.round(Number(caller.duelCoins) || 0),
+        duelBestMatchPoints: myHighEntry ? myHighEntry.points : (caller.duelBestMatchPoints || 0),
+        highScoreRank: myHighEntry ? myHighEntry.rank : null
+      };
+    };
+
+    const removeCallerFromOtherWaitingLobbies = (excludeLobbyId = '') => {
+      for (const [oldId, oldLobby] of duelLobbies.entries()) {
+        if (oldId === excludeLobbyId || oldLobby.status !== 'waiting') continue;
+        const idx = oldLobby.players.findIndex(p => p.slotId === caller.clientId || (caller.usernameKey && p.usernameKey === caller.usernameKey));
+        if (idx === -1) continue;
+        if (oldLobby.format === '2v2' && oldLobby.players.length > 1) {
+          oldLobby.players.splice(idx, 1);
+          const hasHuman = oldLobby.players.some(p => p && !p.isBot);
+          if (!hasHuman) duelLobbies.delete(oldId);
+        } else {
+          duelLobbies.delete(oldId);
+        }
+      }
+    };
 
     // GET or POST /api/duels/state
     if (pathname === '/api/duels/state') {
@@ -2585,29 +2871,19 @@ async function handleApiRequest(req, res, pathname, port) {
       }
 
       const rankedLeaderboard = buildDuelRankedLeaderboard();
+      const ranked2v2Leaderboard = buildDuel2v2RankedLeaderboard();
       const duelHighScoreLeaderboard = buildDuelHighScoreLeaderboard(true);
       const duelHighScoreAllMatches = buildDuelHighScoreLeaderboard(false);
-      const myRankEntry = rankedLeaderboard.find(r => r.username.toLowerCase() === caller.usernameKey);
-      const myHighEntry = duelHighScoreLeaderboard.find(r => r.username.toLowerCase() === caller.usernameKey);
 
       return sendJSON(res, 200, {
         lobbies: getPublicDuelLobbiesList(),
         rankedLeaderboard,
+        ranked2v2Leaderboard,
         duelHighScoreLeaderboard,
         duelHighScoreAllMatches,
         activeLobby: activeLobby ? serializeDuelLobby(activeLobby, true) : null,
         spectatingLobby,
-        myDuelStats: {
-          username: caller.username,
-          duelElo: myRankEntry ? myRankEntry.duelElo : caller.duelElo,
-          duelWins: myRankEntry ? myRankEntry.duelWins : caller.duelWins,
-          duelLosses: myRankEntry ? myRankEntry.duelLosses : caller.duelLosses,
-          duelMatches: myRankEntry ? myRankEntry.duelMatches : caller.duelMatches,
-          duelCoins: Math.round(Number(caller.duelCoins) || 0),
-          rank: myRankEntry ? myRankEntry.rank : null,
-          duelBestMatchPoints: myHighEntry ? myHighEntry.points : (caller.duelBestMatchPoints || 0),
-          highScoreRank: myHighEntry ? myHighEntry.rank : null
-        },
+        myDuelStats: buildMyDuelStatsPayload(rankedLeaderboard, ranked2v2Leaderboard, duelHighScoreLeaderboard),
         serverTime: Date.now(),
         adminSettings: {
           blockDuelEloGapOver150: Boolean(db.adminSettings && db.adminSettings.blockDuelEloGapOver150)
@@ -2618,21 +2894,19 @@ async function handleApiRequest(req, res, pathname, port) {
     // POST /api/duels/create
     if (req.method === 'POST' && pathname === '/api/duels/create') {
       detachPlayerFromFinishedLobbies(caller);
-      // Remove caller from any old waiting lobby they hosted
-      for (const [oldId, oldLobby] of duelLobbies.entries()) {
-        if (oldLobby.status === 'waiting' && oldLobby.players.some(p => p.slotId === caller.clientId || (caller.usernameKey && p.usernameKey === caller.usernameKey))) {
-          duelLobbies.delete(oldId);
-        }
-      }
+      removeCallerFromOtherWaitingLobbies();
 
+      const format = normalizeDuelFormat(body.format);
+      const maxPlayers = format === '2v2' ? 4 : 2;
+      const defaultName = format === '2v2' ? `${caller.username}'s 2v2 Duel` : `${caller.username}'s Duel`;
       let rawLobbyName = typeof body.name === 'string' ? body.name.trim().replace(/\s+/g, ' ') : '';
       if (!rawLobbyName) {
-        rawLobbyName = `${caller.username}'s Duel`;
+        rawLobbyName = defaultName;
       }
       rawLobbyName = rawLobbyName.slice(0, 36);
       const slurCheck = checkProhibitedLanguage(rawLobbyName);
       if (slurCheck.isBlocked) {
-        rawLobbyName = `${caller.username}'s Duel`;
+        rawLobbyName = defaultName;
       }
 
       const isFriendly = Boolean(body.isFriendly);
@@ -2645,6 +2919,8 @@ async function handleApiRequest(req, res, pathname, port) {
       const newLobby = {
         id: lobbyId,
         name: rawLobbyName,
+        format,
+        maxPlayers,
         isFriendly,
         password: isFriendly ? rawPassword : '',
         status: 'waiting',
@@ -2654,7 +2930,7 @@ async function handleApiRequest(req, res, pathname, port) {
         currentRoundNumber: 1,
         currentMultiplier: 1,
         roundSeed: crypto.randomInt(1, 0x7fffffff),
-        players: [createDuelPlayerSlot(caller, caller.clientId, extractClientInfo(req))],
+        players: [createDuelPlayerSlot(caller, caller.clientId, extractClientInfo(req), { team: 'a', format })],
         spectators: new Map(),
         result: null
       };
@@ -2664,7 +2940,8 @@ async function handleApiRequest(req, res, pathname, port) {
       return sendJSON(res, 201, {
         lobby: serializeDuelLobby(newLobby, true),
         lobbies: getPublicDuelLobbiesList(),
-        rankedLeaderboard: buildDuelRankedLeaderboard()
+        rankedLeaderboard: buildDuelRankedLeaderboard(),
+        ranked2v2Leaderboard: buildDuel2v2RankedLeaderboard()
       });
     }
 
@@ -2676,36 +2953,41 @@ async function handleApiRequest(req, res, pathname, port) {
         return sendJSON(res, 404, { error: 'Lobby no longer exists.' });
       }
       advanceDuelLobbyClock(lobby);
-      if (lobby.status !== 'waiting' || lobby.players.length >= 2) {
-        return sendJSON(res, 400, { error: 'This lobby is already full or in a match! You can spectate it instead.' });
-      }
+      const maxPlayers = getDuelMaxPlayers(lobby);
 
-      // If caller is already the host with the exact same clientId, just return the lobby
-      if (lobby.players[0] && lobby.players[0].slotId === caller.clientId) {
+      // If caller is already in this waiting lobby, just return it cleanly
+      const alreadyInside = lobby.players.find(p => p.slotId === caller.clientId || (caller.usernameKey && p.usernameKey === caller.usernameKey));
+      if (alreadyInside && lobby.status === 'waiting') {
+        alreadyInside.lastHeartbeat = Date.now();
         return sendJSON(res, 200, {
           lobby: serializeDuelLobby(lobby, true),
           lobbies: getPublicDuelLobbiesList()
         });
       }
 
+      if (lobby.status !== 'waiting' || lobby.players.length >= maxPlayers) {
+        return sendJSON(res, 400, { error: 'This lobby is already full or in a match! You can spectate it instead.' });
+      }
+
       const joinSignals = extractClientInfo(req);
-      if (lobby.players[0] && !lobby.players[0].isBot) {
+      for (const existingPlayer of lobby.players) {
+        if (!existingPlayer || existingPlayer.isBot) continue;
         const altCheck = areUsersAltLinked(
-          lobby.players[0].usernameKey,
+          existingPlayer.usernameKey,
           caller.usernameKey,
-          lobby.players[0].clientSignals,
+          existingPlayer.clientSignals,
           joinSignals
         );
         if (altCheck.isAlt) {
           logDatabaseEvent(
             'DUEL_ALT_BLOCKED',
             caller.username,
-            `🛡️ Blocked alt-vs-alt duel between "${lobby.players[0].username}" and "${caller.username}" (${altCheck.reason})`,
-            { host: lobby.players[0].username, joiner: caller.username, reason: altCheck.reason }
+            `🛡️ Blocked alt-vs-alt duel between "${existingPlayer.username}" and "${caller.username}" (${altCheck.reason})`,
+            { host: existingPlayer.username, joiner: caller.username, reason: altCheck.reason }
           );
           saveDatabase(false);
           return sendJSON(res, 403, {
-            error: `🛡️ Anti-Boosting: You cannot duel against your own alt account (${altCheck.reason})!`,
+            error: `🛡️ Anti-Boosting: You cannot duel with/against your own alt account (${altCheck.reason})!`,
             altBlocked: true
           });
         }
@@ -2713,9 +2995,12 @@ async function handleApiRequest(req, res, pathname, port) {
 
       // If MeDonut's 150-ELO battle cap toggle is ON, prevent joining Ranked lobbies over 150 ELO apart
       const blockOver150 = Boolean(db.adminSettings && db.adminSettings.blockDuelEloGapOver150);
+      const is2v2 = lobby.format === '2v2';
       if (blockOver150 && !lobby.isFriendly && lobby.players[0]) {
         const hostElo = typeof lobby.players[0].elo === 'number' ? lobby.players[0].elo : 1000;
-        const callerElo = typeof caller.duelElo === 'number' ? caller.duelElo : 1000;
+        const callerElo = is2v2
+          ? (typeof caller.duel2v2Elo === 'number' ? caller.duel2v2Elo : 1000)
+          : (typeof caller.duelElo === 'number' ? caller.duelElo : 1000);
         const eloDiff = Math.abs(hostElo - callerElo);
         if (eloDiff > 150) {
           return sendJSON(res, 403, {
@@ -2736,21 +3021,24 @@ async function handleApiRequest(req, res, pathname, port) {
         }
       }
 
-      // Clean up any finished or other waiting lobby hosted by this caller
+      // Clean up any finished or other waiting lobby this caller was in
       detachPlayerFromFinishedLobbies(caller);
-      for (const [oldId, oldLobby] of duelLobbies.entries()) {
-        if (oldId !== targetId && oldLobby.status === 'waiting' && oldLobby.players.some(p => p.slotId === caller.clientId || (caller.usernameKey && p.usernameKey === caller.usernameKey))) {
-          duelLobbies.delete(oldId);
-        }
+      removeCallerFromOtherWaitingLobbies(targetId);
+
+      const joinerCaller = { ...caller };
+      if (lobby.players.some(p => p && p.username.toLowerCase() === joinerCaller.username.toLowerCase())) {
+        joinerCaller.username = `${joinerCaller.username} (${lobby.players.length + 1})`;
       }
 
-      const p2Caller = { ...caller };
-      if (lobby.players[0] && lobby.players[0].username.toLowerCase() === p2Caller.username.toLowerCase()) {
-        p2Caller.username = `${p2Caller.username} (2)`;
-      }
+      const assignedTeam = pickOpenDuelTeam(lobby, body.team);
+      lobby.players.push(createDuelPlayerSlot(joinerCaller, caller.clientId, joinSignals, {
+        team: assignedTeam,
+        format: lobby.format
+      }));
 
-      lobby.players.push(createDuelPlayerSlot(p2Caller, caller.clientId, joinSignals));
-      startDuelCountdownForRound(lobby, 0); // Starts 3-second countdown for Round 1: Easy (1x)!
+      if (lobby.players.length >= maxPlayers) {
+        startDuelCountdownForRound(lobby, 0); // Starts 3-second countdown for Round 1: Easy (1x)!
+      }
 
       return sendJSON(res, 200, {
         lobby: serializeDuelLobby(lobby, true),
@@ -2758,33 +3046,67 @@ async function handleApiRequest(req, res, pathname, port) {
       });
     }
 
-    // POST /api/duels/quick-match (Ranked open duels ONLY, prioritizing closest ELO opponents)
+    // POST /api/duels/switch-team (2v2 Waiting Room team switcher)
+    if (req.method === 'POST' && pathname === '/api/duels/switch-team') {
+      const targetId = String(body.lobbyId || '');
+      const lobby = duelLobbies.get(targetId);
+      if (!lobby) {
+        return sendJSON(res, 404, { error: 'Lobby not found.' });
+      }
+      if (lobby.format !== '2v2' || lobby.status !== 'waiting') {
+        return sendJSON(res, 400, { error: 'You can only switch teams while waiting in a 2v2 lobby.' });
+      }
+      const me = lobby.players.find(p => p.slotId === caller.clientId || p.usernameKey === caller.usernameKey);
+      if (!me) {
+        return sendJSON(res, 404, { error: 'You are not in this lobby.' });
+      }
+      const nextTeam = me.team === 'b' ? 'a' : 'b';
+      const targetCount = lobby.players.filter(p => p && (p.team === 'b' ? 'b' : 'a') === nextTeam).length;
+      if (targetCount >= 2) {
+        return sendJSON(res, 400, { error: `Team ${nextTeam.toUpperCase()} is already full (2/2).` });
+      }
+      me.team = nextTeam;
+      me.lastHeartbeat = Date.now();
+      return sendJSON(res, 200, {
+        ok: true,
+        lobby: serializeDuelLobby(lobby, true),
+        lobbies: getPublicDuelLobbiesList()
+      });
+    }
+
+    // POST /api/duels/quick-match (Ranked open duels ONLY, prioritizing closest ELO opponents in matching format)
     if (req.method === 'POST' && pathname === '/api/duels/quick-match') {
       detachPlayerFromFinishedLobbies(caller);
-      const callerElo = typeof caller.duelElo === 'number' ? caller.duelElo : 1000;
+      const format = normalizeDuelFormat(body.format);
+      const maxPlayers = format === '2v2' ? 4 : 2;
+      const callerElo = format === '2v2'
+        ? (typeof caller.duel2v2Elo === 'number' ? caller.duel2v2Elo : 1000)
+        : (typeof caller.duelElo === 'number' ? caller.duelElo : 1000);
       const blockOver150 = Boolean(db.adminSettings && db.adminSettings.blockDuelEloGapOver150);
       const qmSignals = extractClientInfo(req);
       const joinable = [];
       for (const lobby of duelLobbies.values()) {
         advanceDuelLobbyClock(lobby);
+        const lFormat = normalizeDuelFormat(lobby.format);
         if (
           lobby.status === 'waiting' &&
+          lFormat === format &&
           !lobby.isFriendly &&
           !lobby.password &&
-          lobby.players.length === 1 &&
-          lobby.players[0].slotId !== caller.clientId
+          lobby.players.length > 0 &&
+          lobby.players.length < getDuelMaxPlayers(lobby) &&
+          !lobby.players.some(p => p.slotId === caller.clientId || (caller.usernameKey && p.usernameKey === caller.usernameKey))
         ) {
-          if (!lobby.players[0].isBot) {
-            const altCheck = areUsersAltLinked(
-              lobby.players[0].usernameKey,
-              caller.usernameKey,
-              lobby.players[0].clientSignals,
-              qmSignals
-            );
+          let altBlocked = false;
+          for (const ep of lobby.players) {
+            if (!ep || ep.isBot) continue;
+            const altCheck = areUsersAltLinked(ep.usernameKey, caller.usernameKey, ep.clientSignals, qmSignals);
             if (altCheck.isAlt) {
-              continue;
+              altBlocked = true;
+              break;
             }
           }
+          if (altBlocked) continue;
           const hostElo = typeof lobby.players[0].elo === 'number' ? lobby.players[0].elo : 1000;
           if (blockOver150 && Math.abs(hostElo - callerElo) > 150) {
             continue;
@@ -2793,6 +3115,10 @@ async function handleApiRequest(req, res, pathname, port) {
         }
       }
       joinable.sort((a, b) => {
+        // For 2v2, prefer fuller lobbies first so matches start faster, then closest ELO
+        if (format === '2v2' && b.players.length !== a.players.length) {
+          return b.players.length - a.players.length;
+        }
         const eloA = (a.players[0] && typeof a.players[0].elo === 'number') ? a.players[0].elo : 1000;
         const eloB = (b.players[0] && typeof b.players[0].elo === 'number') ? b.players[0].elo : 1000;
         const diffA = Math.abs(eloA - callerElo);
@@ -2803,41 +3129,44 @@ async function handleApiRequest(req, res, pathname, port) {
 
       if (joinable.length > 0) {
         const bestMatchLobby = joinable[0];
-        // Clean up any waiting lobby caller was hosting
-        for (const [oldId, oldLobby] of duelLobbies.entries()) {
-          if (oldId !== bestMatchLobby.id && oldLobby.status === 'waiting' && oldLobby.players.some(p => p.slotId === caller.clientId)) {
-            duelLobbies.delete(oldId);
-          }
+        removeCallerFromOtherWaitingLobbies(bestMatchLobby.id);
+
+        const joinerCaller = { ...caller };
+        if (bestMatchLobby.players.some(p => p && p.username.toLowerCase() === joinerCaller.username.toLowerCase())) {
+          joinerCaller.username = `${joinerCaller.username} (${bestMatchLobby.players.length + 1})`;
         }
 
-        const p2Caller = { ...caller };
-        if (bestMatchLobby.players[0] && bestMatchLobby.players[0].username.toLowerCase() === p2Caller.username.toLowerCase()) {
-          p2Caller.username = `${p2Caller.username} (2)`;
+        const assignedTeam = pickOpenDuelTeam(bestMatchLobby);
+        bestMatchLobby.players.push(createDuelPlayerSlot(joinerCaller, caller.clientId, qmSignals, {
+          team: assignedTeam,
+          format
+        }));
+        if (bestMatchLobby.players.length >= maxPlayers) {
+          startDuelCountdownForRound(bestMatchLobby, 0);
         }
-
-        bestMatchLobby.players.push(createDuelPlayerSlot(p2Caller, caller.clientId, qmSignals));
-        startDuelCountdownForRound(bestMatchLobby, 0);
 
         return sendJSON(res, 200, {
-          action: 'joined',
+          action: bestMatchLobby.status === 'countdown' ? 'joined' : 'waiting',
           lobby: serializeDuelLobby(bestMatchLobby, true),
           lobbies: getPublicDuelLobbiesList()
         });
       }
 
-      // Check if caller is already waiting in their own Ranked open lobby
+      // Check if caller is already waiting in their own matching-format Ranked open lobby
       for (const [oldId, lobby] of duelLobbies.entries()) {
-        if (lobby.status === 'waiting' && lobby.players.length === 1 && lobby.players[0].slotId === caller.clientId) {
-          if (!lobby.isFriendly && !lobby.password) {
-            lobby.players[0].lastHeartbeat = Date.now();
+        if (lobby.status === 'waiting' && lobby.players.some(p => p.slotId === caller.clientId)) {
+          if (normalizeDuelFormat(lobby.format) === format && !lobby.isFriendly && !lobby.password) {
+            const me = lobby.players.find(p => p.slotId === caller.clientId);
+            if (me) me.lastHeartbeat = Date.now();
             return sendJSON(res, 200, {
               action: 'waiting',
               lobby: serializeDuelLobby(lobby, true),
               lobbies: getPublicDuelLobbiesList()
             });
           }
-          // Replace caller's waiting Friendly/passworded lobby when clicking Quick Ranked Match
-          duelLobbies.delete(oldId);
+          // Leave mismatched waiting lobby when clicking Quick Ranked Match
+          removeCallerFromOtherWaitingLobbies();
+          break;
         }
       }
 
@@ -2845,7 +3174,9 @@ async function handleApiRequest(req, res, pathname, port) {
       const lobbyId = crypto.randomBytes(8).toString('hex');
       const newLobby = {
         id: lobbyId,
-        name: `${caller.username}'s Duel`,
+        name: format === '2v2' ? `${caller.username}'s 2v2 Duel` : `${caller.username}'s Duel`,
+        format,
+        maxPlayers,
         isFriendly: false,
         password: '',
         status: 'waiting',
@@ -2855,7 +3186,7 @@ async function handleApiRequest(req, res, pathname, port) {
         currentRoundNumber: 1,
         currentMultiplier: 1,
         roundSeed: crypto.randomInt(1, 0x7fffffff),
-        players: [createDuelPlayerSlot(caller, caller.clientId, extractClientInfo(req))],
+        players: [createDuelPlayerSlot(caller, caller.clientId, extractClientInfo(req), { team: 'a', format })],
         spectators: new Map(),
         result: null
       };
@@ -2868,7 +3199,7 @@ async function handleApiRequest(req, res, pathname, port) {
       });
     }
 
-    // POST /api/duels/leave (deletes waiting lobby OR immediately forfeits an active match!)
+    // POST /api/duels/leave (deletes/leaves waiting lobby OR forfeits an active match!)
     if (req.method === 'POST' && pathname === '/api/duels/leave') {
       const targetId = String(body.lobbyId || '');
       const leaveReason = body.reason === 'tab_closed' ? 'Closed Tab' : 'Left Match';
@@ -2876,11 +3207,18 @@ async function handleApiRequest(req, res, pathname, port) {
       for (const lid of idsToCheck) {
         const lobby = duelLobbies.get(lid);
         if (!lobby) continue;
-        const leaver = lobby.players.find(p => p.slotId === caller.clientId || p.usernameKey === caller.usernameKey);
-        if (!leaver) continue;
+        const leaverIdx = lobby.players.findIndex(p => p.slotId === caller.clientId || p.usernameKey === caller.usernameKey);
+        if (leaverIdx === -1) continue;
+        const leaver = lobby.players[leaverIdx];
 
         if (lobby.status === 'waiting') {
-          duelLobbies.delete(lid);
+          if (lobby.format === '2v2' && lobby.players.length > 1) {
+            lobby.players.splice(leaverIdx, 1);
+            const hasHuman = lobby.players.some(p => p && !p.isBot);
+            if (!hasHuman) duelLobbies.delete(lid);
+          } else {
+            duelLobbies.delete(lid);
+          }
         } else if (lobby.status === 'finished') {
           leaver.leftMatch = true;
           if (shouldPruneDuelLobby(lobby, Date.now())) {
@@ -3014,7 +3352,7 @@ async function handleApiRequest(req, res, pathname, port) {
       });
     }
 
-    // POST /api/duels/call-bot (MeDonut Admin Action: Summon AI Bot into a Duel or Spawn Bot Lobby)
+    // POST /api/duels/call-bot (MeDonut Admin Action: Summon AI Bot(s) into a Duel or Spawn Bot Lobby)
     if (req.method === 'POST' && pathname === '/api/duels/call-bot') {
       const isAdmin = Boolean(isMeDonutAdmin(req)) || caller.usernameKey === 'medonut';
       if (!isAdmin) {
@@ -3023,22 +3361,34 @@ async function handleApiRequest(req, res, pathname, port) {
 
       const targetLobbyId = String(body.lobbyId || '');
       const mode = String(body.mode || 'join_or_start');
+      const requestedFormat = normalizeDuelFormat(body.format);
 
-      // 1. If a specific waiting lobbyId is given (or MeDonut is currently waiting in a lobby), add a Bot Challenger to it!
+      // 1. If a specific waiting lobbyId is given (or MeDonut is currently waiting in a lobby), fill remaining slot(s) with Bots!
       let targetLobby = targetLobbyId ? duelLobbies.get(targetLobbyId) : null;
       if (!targetLobby && mode !== 'bot_lobby') {
         for (const l of duelLobbies.values()) {
-          if (l.status === 'waiting' && l.players.length === 1 && (l.players[0].slotId === caller.clientId || l.players[0].usernameKey === caller.usernameKey)) {
+          if (
+            l.status === 'waiting' &&
+            l.players.length < getDuelMaxPlayers(l) &&
+            l.players.some(p => p.slotId === caller.clientId || p.usernameKey === caller.usernameKey)
+          ) {
             targetLobby = l;
             break;
           }
         }
       }
 
-      if (targetLobby && targetLobby.status === 'waiting' && targetLobby.players.length < 2) {
-        const hostElo = targetLobby.players[0] ? targetLobby.players[0].elo : caller.duelElo;
-        const botSlot = createDuelBotSlot(hostElo);
-        targetLobby.players.push(botSlot);
+      if (targetLobby && targetLobby.status === 'waiting' && targetLobby.players.length < getDuelMaxPlayers(targetLobby)) {
+        const lFormat = normalizeDuelFormat(targetLobby.format);
+        const maxPlayers = getDuelMaxPlayers(targetLobby);
+        const hostElo = targetLobby.players[0] ? targetLobby.players[0].elo : (lFormat === '2v2' ? caller.duel2v2Elo : caller.duelElo);
+        const usedNames = new Set(targetLobby.players.map(p => p.username));
+        while (targetLobby.players.length < maxPlayers) {
+          const team = pickOpenDuelTeam(targetLobby);
+          const botSlot = createDuelBotSlot(hostElo, { team, format: lFormat, usedNames });
+          usedNames.add(botSlot.username);
+          targetLobby.players.push(botSlot);
+        }
         startDuelCountdownForRound(targetLobby, 0);
 
         return sendJSON(res, 200, {
@@ -3050,11 +3400,14 @@ async function handleApiRequest(req, res, pathname, port) {
 
       // 2. If mode === 'bot_lobby', spawn a waiting lobby hosted by an AI Bot so anyone can join it or spectate!
       if (mode === 'bot_lobby') {
-        const botHost = createDuelBotSlot(caller.duelElo);
+        const refElo = requestedFormat === '2v2' ? caller.duel2v2Elo : caller.duelElo;
+        const botHost = createDuelBotSlot(refElo, { team: 'a', format: requestedFormat });
         const lobbyId = crypto.randomBytes(8).toString('hex');
         const botLobby = {
           id: lobbyId,
-          name: `${botHost.username}'s Arena`,
+          name: requestedFormat === '2v2' ? `${botHost.username}'s 2v2 Arena` : `${botHost.username}'s Arena`,
+          format: requestedFormat,
+          maxPlayers: requestedFormat === '2v2' ? 4 : 2,
           isFriendly: false,
           password: '',
           status: 'waiting',
@@ -3076,13 +3429,27 @@ async function handleApiRequest(req, res, pathname, port) {
         });
       }
 
-      // 3. Default: Create a new Duel Match with MeDonut vs an AI Bot and immediately start the 3s countdown!
+      // 3. Default: Create a new Duel Match (1v1 or 2v2) with MeDonut + AI Bot(s) and immediately start the 3s countdown!
       const lobbyId = crypto.randomBytes(8).toString('hex');
-      const meSlot = createDuelPlayerSlot(caller, caller.clientId);
-      const botSlot = createDuelBotSlot(caller.duelElo);
+      const refElo = requestedFormat === '2v2' ? caller.duel2v2Elo : caller.duelElo;
+      const meSlot = createDuelPlayerSlot(caller, caller.clientId, null, { team: 'a', format: requestedFormat });
+      const usedNames = new Set([meSlot.username]);
+      const players = [meSlot];
+      if (requestedFormat === '2v2') {
+        for (const team of ['a', 'b', 'b']) {
+          const b = createDuelBotSlot(refElo, { team, format: '2v2', usedNames });
+          usedNames.add(b.username);
+          players.push(b);
+        }
+      } else {
+        const botSlot = createDuelBotSlot(refElo, { team: 'b', format: '1v1', usedNames });
+        players.push(botSlot);
+      }
       const newLobby = {
         id: lobbyId,
-        name: `${caller.username} vs ${botSlot.username}`,
+        name: requestedFormat === '2v2' ? `${caller.username}'s 2v2 Bot Match` : `${caller.username} vs ${players[1].username}`,
+        format: requestedFormat,
+        maxPlayers: requestedFormat === '2v2' ? 4 : 2,
         isFriendly: false,
         password: '',
         status: 'waiting',
@@ -3092,7 +3459,7 @@ async function handleApiRequest(req, res, pathname, port) {
         currentRoundNumber: 1,
         currentMultiplier: 1,
         roundSeed: crypto.randomInt(1, 0x7fffffff),
-        players: [meSlot, botSlot],
+        players,
         spectators: new Map(),
         result: null
       };
@@ -3106,7 +3473,7 @@ async function handleApiRequest(req, res, pathname, port) {
       });
     }
 
-    // POST /api/duels/admin-set-elo (MeDonut Admin Action: Change any player's Ranked Elo)
+    // POST /api/duels/admin-set-elo (MeDonut Admin Action: Change any player's 1v1 or 2v2 Ranked Elo)
     if (req.method === 'POST' && pathname === '/api/duels/admin-set-elo') {
       const isAdmin = Boolean(isMeDonutAdmin(req)) || caller.usernameKey === 'medonut';
       if (!isAdmin) {
@@ -3116,11 +3483,15 @@ async function handleApiRequest(req, res, pathname, port) {
       if (!targetUsername) {
         return sendJSON(res, 400, { error: 'Target username is required.' });
       }
+      const eloMode = normalizeDuelFormat(body.mode || body.format);
       try {
-        const result = adminUpdatePlayerDuelElo(targetUsername, body.newElo ?? body.elo);
-        // Also update any active duel lobbies where this player is present
+        const result = eloMode === '2v2'
+          ? adminUpdatePlayerDuel2v2Elo(targetUsername, body.newElo ?? body.elo)
+          : adminUpdatePlayerDuelElo(targetUsername, body.newElo ?? body.elo);
+        // Also update any active duel lobbies of matching format where this player is present
         const targetKey = targetUsername.toLowerCase();
         for (const l of duelLobbies.values()) {
+          if (normalizeDuelFormat(l.format) !== eloMode) continue;
           for (const p of l.players) {
             if (p.usernameKey === targetKey) {
               p.elo = result.newElo;
@@ -3128,21 +3499,18 @@ async function handleApiRequest(req, res, pathname, port) {
           }
         }
         const rankedLeaderboard = buildDuelRankedLeaderboard();
-        const myRankEntry = rankedLeaderboard.find(r => r.username.toLowerCase() === caller.usernameKey);
+        const ranked2v2Leaderboard = buildDuel2v2RankedLeaderboard();
+        const duelHighScoreLeaderboard = buildDuelHighScoreLeaderboard(true);
         return sendJSON(res, 200, {
           ok: true,
-          duelElo: result.newElo,
+          mode: eloMode,
+          duelElo: eloMode === '1v1' ? result.newElo : undefined,
+          duel2v2Elo: eloMode === '2v2' ? result.newElo : undefined,
           result,
           rankedLeaderboard,
+          ranked2v2Leaderboard,
           lobbies: getPublicDuelLobbiesList(),
-          myDuelStats: myRankEntry ? {
-            username: myRankEntry.username,
-            duelElo: myRankEntry.duelElo,
-            duelWins: myRankEntry.duelWins,
-            duelLosses: myRankEntry.duelLosses,
-            duelMatches: myRankEntry.duelMatches,
-            rank: myRankEntry.rank
-          } : null
+          myDuelStats: buildMyDuelStatsPayload(rankedLeaderboard, ranked2v2Leaderboard, duelHighScoreLeaderboard)
         });
       } catch (err) {
         return sendJSON(res, 400, { error: err.message });
@@ -3162,27 +3530,16 @@ async function handleApiRequest(req, res, pathname, port) {
       try {
         const result = adminUpdatePlayerDuelPoints(targetUsername, body.newPoints ?? body.points);
         const rankedLeaderboard = buildDuelRankedLeaderboard();
+        const ranked2v2Leaderboard = buildDuel2v2RankedLeaderboard();
         const duelHighScoreLeaderboard = buildDuelHighScoreLeaderboard(true);
         const duelHighScoreAllMatches = buildDuelHighScoreLeaderboard(false);
-        const myRankEntry = rankedLeaderboard.find(r => r.username.toLowerCase() === caller.usernameKey);
-        const myHighEntry = duelHighScoreLeaderboard.find(r => r.username.toLowerCase() === caller.usernameKey);
         return sendJSON(res, 200, {
           ok: true,
           points: result.newPoints,
           result,
           duelHighScoreLeaderboard,
           duelHighScoreAllMatches,
-          myDuelStats: {
-            username: caller.username,
-            duelElo: myRankEntry ? myRankEntry.duelElo : caller.duelElo,
-            duelWins: myRankEntry ? myRankEntry.duelWins : caller.duelWins,
-            duelLosses: myRankEntry ? myRankEntry.duelLosses : caller.duelLosses,
-            duelMatches: myRankEntry ? myRankEntry.duelMatches : caller.duelMatches,
-            duelCoins: Math.round(Number(caller.duelCoins) || 0),
-            rank: myRankEntry ? myRankEntry.rank : null,
-            duelBestMatchPoints: myHighEntry ? myHighEntry.points : 0,
-            highScoreRank: myHighEntry ? myHighEntry.rank : null
-          }
+          myDuelStats: buildMyDuelStatsPayload(rankedLeaderboard, ranked2v2Leaderboard, duelHighScoreLeaderboard)
         });
       } catch (err) {
         return sendJSON(res, 400, { error: err.message });
@@ -3230,7 +3587,10 @@ async function handleApiRequest(req, res, pathname, port) {
 
   if (req.method === 'GET' && pathname === '/api/database/export') {
     const fullExport = getFullDatabaseSnapshot();
-    const jsonBody = JSON.stringify(fullExport, null, 2);
+    const wantPretty = parsedUrl.query && (parsedUrl.query.pretty === '1' || parsedUrl.query.pretty === 'true');
+    const jsonBody = (isCfWorker() && !wantPretty)
+      ? JSON.stringify(fullExport)
+      : JSON.stringify(fullExport, null, 2);
     const outHeaders = {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Disposition': 'attachment; filename="db.json"',
