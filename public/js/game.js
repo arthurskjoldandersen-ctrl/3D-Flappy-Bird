@@ -213,7 +213,25 @@
             this.renderDuelCasesShop();
           }
 
-          // Connect to Online Server & poll leaderboards every 5s while in menus
+          // Lightweight global activity tracker so idle/AFK tabs throttle background polls automatically
+          if (typeof window !== 'undefined') {
+            window._flappyLastActivityAt = Date.now();
+            if (!window._flappyActivityBound) {
+              window._flappyActivityBound = true;
+              const markActive = () => {
+                const nowMs = Date.now();
+                if (nowMs - (window._flappyLastActivityAt || 0) >= 2000) {
+                  window._flappyLastActivityAt = nowMs;
+                }
+              };
+              window.addEventListener('pointerdown', markActive, { passive: true });
+              window.addEventListener('keydown', markActive, { passive: true });
+              window.addEventListener('touchstart', markActive, { passive: true });
+              window.addEventListener('wheel', markActive, { passive: true });
+            }
+          }
+
+          // Connect to Online Server & refresh leaderboards every 45s only when actively viewing lobby/leaderboard
           this.initOnlineSession();
           this.switchView('lobby');
           if (typeof this.updateLeaderboardToggleBtn === 'function') {
@@ -222,12 +240,16 @@
           setInterval(() => {
             if (document.hidden) return;
             if (this.state === GAME_STATE.START || this.state === GAME_STATE.GAMEOVER) {
-              this.fetchLeaderboards(this.lbShowAllPlayers);
               if (this._hasPendingRunFinishes && typeof this.flushPendingRunFinishes === 'function') {
                 this.flushPendingRunFinishes();
               }
+              const viewingLb = (this.currentAppView === 'lobby' || this.currentAppView === 'leaderboard');
+              const isIdle = (Date.now() - ((typeof window !== 'undefined' && window._flappyLastActivityAt) || Date.now())) >= 120000;
+              if (viewingLb && !isIdle && (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt >= 45000))) {
+                this.fetchLeaderboards(this.lbShowAllPlayers);
+              }
             }
-          }, 5000);
+          }, 10000);
 
           if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
             window.addEventListener('online', () => {
@@ -254,12 +276,13 @@
 
         startLiveUserSyncPolling() {
           if (this._liveSyncTimer) clearInterval(this._liveSyncTimer);
-          // ChatManager already polls /api/chat every 2.5s and applies data.userSync via applyLiveUserSync.
-          // Only run a fallback /api/chat?since=0 sync if ChatManager is not present.
+          // ChatManager already polls /api/chat adaptively and applies data.userSync via applyLiveUserSync.
+          // Only run a fallback /api/chat sync if ChatManager is not present.
           if (this.chat) return;
           this._liveSyncTimer = setInterval(async () => {
             if (document.hidden) return;
             if (!this.currentUser || !this.authToken) return;
+            if (this.state === GAME_STATE.PLAYING) return;
             try {
               const sigHeaders = typeof this.getClientSignalHeaders === 'function' ? this.getClientSignalHeaders() : {};
               const res = await fetch('/api/chat?limit=1', {
@@ -271,7 +294,7 @@
                 this.applyLiveUserSync(data.userSync);
               }
             } catch (_) {}
-          }, 3000);
+          }, 30000);
         }
 
         // ------------------------------------------------------------------------
@@ -595,7 +618,8 @@
               panel.style.display = isMatch ? 'flex' : 'none';
             });
             if (playChime && this.sound) this.sound.playFlap();
-            if (typeof this.fetchDuelsState === 'function') {
+            if (typeof this.fetchDuelsState === 'function' && (Date.now() - (this.lastDuelPollAt || 0) >= 2500)) {
+              this.lastDuelPollAt = Date.now();
               this.fetchDuelsState();
             }
           };
@@ -1395,7 +1419,6 @@
               this.updateNextUnlockTracker();
               this.updateHUD();
               if (this.sound) this.sound.playFlap();
-              this.prefetchRunSession(diff);
             });
           });
 
@@ -1586,13 +1609,12 @@
           if (this.currentAppView === 'skins') {
             this.renderAllCosmeticGrids();
           }
-          if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 4000)) {
+          if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 30000)) {
             this.fetchLeaderboards();
           }
           if (this._hasPendingRunFinishes && typeof this.flushPendingRunFinishes === 'function') {
             this.flushPendingRunFinishes();
           }
-          this.prefetchRunSession(this.selectedDifficulty);
         }
 
         prefetchRunSession(difficulty = this.selectedDifficulty) {
@@ -1629,6 +1651,35 @@
               this.prefetchPromise = null;
               this.prefetchingDifficulty = null;
             });
+        }
+
+        ensureServerRunStarted() {
+          if (!this._needsLazyRunStart || this.activeRunId || this.activeRunPromise) return;
+          if (!this.currentUser || !this.authToken || this.activeDuelLobbyId) {
+            this._needsLazyRunStart = false;
+            return;
+          }
+          this._needsLazyRunStart = false;
+          const targetDifficulty = this._lazyRunStartDifficulty || this.selectedDifficulty || 'medium';
+          const seedToSend = this.activeSeed;
+          const startedRunPromise = this.apiRequest('/api/run/start', 'POST', {
+            difficulty: targetDifficulty,
+            seed: seedToSend
+          }, 4).then(runData => {
+            if (runData && runData.runId && this.activeRunPromise === startedRunPromise) {
+              this.activeRunId = runData.runId;
+            }
+            return runData;
+          }).catch(err => {
+            if (err && String(err.message).toLowerCase().includes('log in')) {
+              this.clearLoggedInUser();
+            }
+            if (this.activeRunPromise === startedRunPromise) {
+              this.activeRunId = null;
+            }
+            return null;
+          });
+          this.activeRunPromise = startedRunPromise;
         }
 
         startGame() {
@@ -1675,9 +1726,11 @@
           const targetDifficulty = this.selectedDifficulty || 'medium';
           this.activeRunId = null;
           this.activeRunPromise = null;
+          this._needsLazyRunStart = false;
+          this._lazyRunStartDifficulty = targetDifficulty;
 
           if (this.currentUser && this.authToken) {
-            // 1. Consume instant pre-fetched token (including nextRun piggybacked from /api/run/finish) -> 0ms start!
+            // 1. Consume instant pre-fetched token (nextRun piggybacked from /api/run/finish) -> 0ms start & 0 requests!
             if (this.prefetchedRun &&
                 this.prefetchedRun.difficulty === targetDifficulty &&
                 (Date.now() - this.prefetchedRun.fetchedAt < 10 * 60 * 1000)) {
@@ -1685,27 +1738,11 @@
               this.activeSeed = this.prefetchedRun.seed;
               this.prefetchedRun = null;
             } else {
-              // 2. Generate local seed so gameplay starts INSTANTLY with 0ms network latency!
+              // 2. Generate local seed so gameplay starts INSTANTLY with 0ms network latency,
+              //    and defer POST /api/run/start until the player passes pipe #1 (score >= 1) so
+              //    instant score-0 crashes burn ZERO server requests!
               this.activeSeed = (Math.floor(Math.random() * 0x7fffffff)) | 1;
-              const seedToSend = this.activeSeed;
-              const startedRunPromise = this.apiRequest('/api/run/start', 'POST', {
-                difficulty: targetDifficulty,
-                seed: seedToSend
-              }, 4).then(runData => {
-                if (runData && runData.runId && this.activeRunPromise === startedRunPromise) {
-                  this.activeRunId = runData.runId;
-                }
-                return runData;
-              }).catch(err => {
-                if (err && String(err.message).toLowerCase().includes('log in')) {
-                  this.clearLoggedInUser();
-                }
-                if (this.activeRunPromise === startedRunPromise) {
-                  this.activeRunId = null;
-                }
-                return null;
-              });
-              this.activeRunPromise = startedRunPromise;
+              this._needsLazyRunStart = true;
             }
           } else {
             this.activeSeed = (Math.floor(Math.random() * 0x7fffffff)) | 1;
@@ -1874,6 +1911,12 @@
             if (typeof verifyRes.recordsVersion === 'number' && Number.isFinite(verifyRes.recordsVersion)) {
               this._localRecordsVersion = Math.max(this._localRecordsVersion || 0, verifyRes.recordsVersion);
             }
+            if (verifyRes.trollQuests) {
+              this.currentUser.trollQuests = verifyRes.trollQuests;
+            }
+            if (verifyRes.careerStats) {
+              this.currentUser.careerStats = verifyRes.careerStats;
+            }
             this._lastRunFinishAt = Date.now();
           }
 
@@ -2005,6 +2048,12 @@
             this._gameOverShowTimer = null;
           }
 
+          // Safety net: if player scored >= 1 and crashed on the exact same tick before lazy /api/run/start fired
+          if (this.score > 0 && this._needsLazyRunStart && !this.activeRunId && !this.activeRunPromise) {
+            this.ensureServerRunStarted();
+          }
+          this._needsLazyRunStart = false;
+
           // Snapshot run tracking immediately so clicking Play Again quickly never mixes two runs
           let runIdForFinish = this.activeRunId;
           const runPromiseForFinish = this.activeRunPromise;
@@ -2062,8 +2111,16 @@
 
           this.saveCareerStats();
 
-          // Update all Meme Quests & Pokémon Quests (quests-sync is debounced cleanly inside UI mixin)
-          this.recordTrollQuestRun(achievedScore, diffKey, recordedFlaps.length);
+          // Determine if this run will submit to /api/run/finish (score === 0 runs never record on leaderboards -> 0 requests!)
+          const willSubmitVerifiedRun = Boolean(
+            achievedScore > 0 &&
+            this.currentUser &&
+            this.authToken &&
+            (runIdForFinish || runPromiseForFinish)
+          );
+
+          // Update all Meme Quests & Pokémon Quests (piggybacked onto /api/run/finish when submitting, or batched 25s otherwise)
+          this.recordTrollQuestRun(achievedScore, diffKey, recordedFlaps.length, { skipImmediateSync: willSubmitVerifiedRun });
 
           let isNewRecord = false;
           if (achievedScore > (this.localRecords[diffKey] || 0)) {
@@ -2083,9 +2140,12 @@
           if (unlockToast) unlockToast.classList.remove('visible');
 
           if (statusPill) {
-            if (this.currentUser && (runIdForFinish || runPromiseForFinish)) {
+            if (willSubmitVerifiedRun) {
               statusPill.className = 'anticheat-status';
               statusPill.textContent = '🛡️ Verifying run replay with server anti-cheat...';
+            } else if (this.currentUser && achievedScore === 0) {
+              statusPill.className = 'anticheat-status';
+              statusPill.textContent = 'ℹ️ Score 0 — Ready for next flight!';
             } else if (!this.currentUser) {
               statusPill.className = 'anticheat-status';
               statusPill.textContent = 'ℹ️ Guest Run — Log in on the Start screen to rank on the Online Leaderboard!';
@@ -2128,6 +2188,15 @@
             if (goScreen) goScreen.classList.add('active');
           }, 130);
 
+          // Score 0 solo runs never record on leaderboards -> skip /api/run/finish entirely (0 server requests!)
+          if (achievedScore <= 0) {
+            const unlockedAfterZero = this.getCosmeticCollectionCounts().totalUnlocked;
+            if (unlockToast) {
+              unlockToast.classList.toggle('visible', unlockedAfterZero > unlockedBefore);
+            }
+            return;
+          }
+
           // Submit & verify run asynchronously in the background
           (async () => {
             if (runPromiseForFinish && !runIdForFinish) {
@@ -2147,13 +2216,22 @@
 
             if (runIdForFinish && sameLoggedUser) {
               try {
+                // Cancel any pending separate /api/user/quests-sync because we piggyback progression right inside /api/run/finish!
+                if (this._questsSyncTimer) {
+                  clearTimeout(this._questsSyncTimer);
+                  this._questsSyncTimer = null;
+                }
+                const progressionPayload = (typeof this.getProgressionSyncPayload === 'function')
+                  ? this.getProgressionSyncPayload()
+                  : undefined;
                 const verifyRes = await this.apiRequest('/api/run/finish', 'POST', {
                   runId: runIdForFinish,
                   flapTicks: recordedFlaps,
                   totalTicks: finalTicks,
                   claimedScore: achievedScore,
                   startSpeedMult: runStartSpeedMultSnapshot,
-                  clientWallDurationMs: runWallDurationMs
+                  clientWallDurationMs: runWallDurationMs,
+                  progression: progressionPayload
                 }, 4);
 
                 this.applyVerifiedRunResult(verifyRes, diffKey, expectedUserKey, true);
@@ -2228,7 +2306,7 @@
                       statusPill.textContent = `⚠️ ${err.message}`;
                     }
                   }
-                  if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 8000)) {
+                  if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 45000)) {
                     this.fetchLeaderboards();
                   }
                   const unlockedAfter = this.getCosmeticCollectionCounts().totalUnlocked;
@@ -2238,10 +2316,7 @@
                 }
               }
             } else {
-              if (!this.prefetchedRun && this.currentUser && this.authToken) {
-                this.prefetchRunSession(diffKey);
-              }
-              if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 8000)) {
+              if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 45000)) {
                 this.fetchLeaderboards();
               }
               if (stillViewingThisGameOver()) {
@@ -2396,6 +2471,10 @@
             if (!pipe.passed && pipe.x < CONFIG.birdX) {
               pipe.passed = true;
               this.score += 1;
+              // Lazily register anti-cheat run token on pipe #1 so score-0 crashes make 0 API requests!
+              if (this.score === 1 && this._needsLazyRunStart && !this.activeDuelLobbyId) {
+                this.ensureServerRunStarted();
+              }
               this.sound.playScore();
               this.updateHUD(true);
               this.spawnScoreParticles(CONFIG.birdX + 0.4, this.simBirdY);
@@ -2953,51 +3032,85 @@
             this._duelPollTimer = setTimeout(runDuelPollCycle, delayMs);
           };
           const runDuelPollCycle = () => {
+            const lobby = this.activeDuelLobby;
+            const lobbyStatus = lobby ? lobby.status : '';
             const inActiveMatch = Boolean(
               this.activeDuelLobbyId &&
-              this.activeDuelLobby &&
-              this.activeDuelLobby.status !== 'waiting' &&
-              this.activeDuelLobby.status !== 'finished'
+              lobby &&
+              lobbyStatus !== 'waiting' &&
+              lobbyStatus !== 'finished'
             );
             const now = Date.now();
             // Keep lightweight keepalive heartbeat running even while alt-tabbed during an active match
+            // (Server forfeit timeout is 15s -> 6s heartbeat is safe while saving 3x requests)
             if (document.hidden) {
-              if (inActiveMatch && (now - (this.lastDuelPollAt || 0) >= 2000)) {
+              if (inActiveMatch && (now - (this.lastDuelPollAt || 0) >= 6000)) {
                 this.lastDuelPollAt = now;
                 this.fetchDuelsState();
               }
-              scheduleDuelPoll(inActiveMatch ? 1000 : 1500);
+              scheduleDuelPoll(inActiveMatch ? 3000 : 4000);
+              return;
+            }
+            const isFinishedView = Boolean(lobby && lobbyStatus === 'finished');
+            if (isFinishedView) {
+              scheduleDuelPoll(2500);
+              return;
+            }
+            // While actively flying a duel round, sendDuelLiveTelemetryIfNeeded ALREADY receives { lobby }
+            // on every live-update response — skip duplicate /api/duels/state polls unless silent > 3.5s!
+            const isActivelyFlyingDuel = Boolean(
+              this.activeDuelLobbyId &&
+              lobbyStatus === 'playing' &&
+              this.duelRoundPlaying &&
+              !this.duelRoundFinishedLocal &&
+              !this.duelSpectatingLobbyId &&
+              !this.duelSoloSpectatingOpp
+            );
+            if (isActivelyFlyingDuel) {
+              const lastContactAt = Math.max(this.lastDuelTelemetrySentAt || 0, this.lastDuelPollAt || 0);
+              if (now - lastContactAt >= 3500) {
+                this.lastDuelPollAt = now;
+                this.fetchDuelsState();
+              }
+              scheduleDuelPoll(1200);
               return;
             }
             const isLiveSpectating = Boolean(
               this.duelSpectatingLobbyId ||
               this.duelSoloSpectatingOpp ||
-              (this.activeDuelLobby && this.activeDuelLobby.status === 'playing' && this.duelRoundFinishedLocal)
+              (lobby && lobbyStatus === 'playing' && this.duelRoundFinishedLocal)
             );
-            const isNearCountdownEnd = Boolean(
-              this.activeDuelLobby &&
-              this.activeDuelLobby.status === 'countdown' &&
-              (this.duelCountdownTargetMs - now < 500)
-            );
-            const isFinishedView = Boolean(this.activeDuelLobby && this.activeDuelLobby.status === 'finished');
-            const isFastPoll = Boolean((this.activeDuelLobbyId && !isFinishedView) || this.duelSpectatingLobbyId);
-            const intervalMs = (isLiveSpectating || isNearCountdownEnd) ? 75 : (isFastPoll ? 200 : 1200);
-            if (!isFastPoll && this.currentAppView !== 'duels') {
-              scheduleDuelPoll(1200);
+            const inOpenDuel = Boolean(this.activeDuelLobbyId || this.duelSpectatingLobbyId);
+            if (!inOpenDuel && this.currentAppView !== 'duels') {
+              scheduleDuelPoll(2500);
               return;
             }
-            // Do not keep polling an already-finished duel lobby while player reads the Final Results screen
-            if (isFinishedView) {
-              scheduleDuelPoll(1200);
-              return;
+
+            let intervalMs;
+            if (isLiveSpectating) {
+              intervalMs = 300;
+            } else if (this.activeDuelLobbyId) {
+              if (lobbyStatus === 'waiting') {
+                intervalMs = 2000;
+              } else if (lobbyStatus === 'countdown' || lobbyStatus === 'round_summary') {
+                // Local 80ms countdown ticker already triggers exact transition at 0ms
+                intervalMs = 1500;
+              } else {
+                intervalMs = 1500;
+              }
+            } else {
+              const lastInputAt = (typeof window !== 'undefined' && window._flappyLastActivityAt) || now;
+              const isIdle = (now - lastInputAt) >= 120000;
+              intervalMs = isIdle ? 20000 : 5000;
             }
-            if (now - this.lastDuelPollAt >= intervalMs) {
+
+            if (now - (this.lastDuelPollAt || 0) >= intervalMs) {
               this.lastDuelPollAt = now;
               this.fetchDuelsState();
             }
-            const nextDelay = (isLiveSpectating || isNearCountdownEnd)
-              ? 75
-              : (isFastPoll ? 200 : 600);
+            const nextDelay = isLiveSpectating
+              ? 300
+              : (this.activeDuelLobbyId ? Math.min(intervalMs, 1000) : 2000);
             scheduleDuelPoll(nextDelay);
           };
           if (!this._duelVisBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -4381,12 +4494,50 @@
 
         sendDuelLiveTelemetryIfNeeded(now) {
           if (!this.activeDuelLobbyId || !this.duelRoundPlaying || this.duelRoundFinishedLocal) return;
-          if (now - this.lastDuelTelemetrySentAt < 45) return;
+          // Prevent overlapping telemetry requests on slow connections (with 2.5s stale-lock guard)
+          if (this._duelTelemetryInFlight && (now - (this._duelTelemetryInFlightAt || 0) < 2500)) return;
+
+          const lobby = this.activeDuelLobby;
+          const sentRound = this.duelRoundPlaying;
+          const rKey = (lobby && lobby.currentRound) || sentRound || 'easy';
+          const myKey = this.getDuelDisplayUsername().toLowerCase();
+          const isBeingWatched = Boolean(
+            lobby && (
+              (Number(lobby.spectatorCount) || 0) > 0 ||
+              (Array.isArray(lobby.players) && lobby.players.some(p =>
+                p && !p.isBot && !p.leftMatch &&
+                p.slotId !== this.duelClientId &&
+                p.usernameKey !== myKey &&
+                p.rounds && p.rounds[rKey] && p.rounds[rKey].finished
+              ))
+            )
+          );
+
+          const elapsedSinceLast = now - (this.lastDuelTelemetrySentAt || 0);
+          const roundChanged = this._lastDuelTelemetryRound !== sentRound;
+          const scoreChanged = roundChanged || (this.score !== this._lastDuelTelemetryScore);
+
+          if (isBeingWatched) {
+            // Someone is actively spectating our live 3D bird -> 4 Hz (250ms) smoothed via parabolic interpolation
+            if (!roundChanged && elapsedSinceLast < 250) return;
+          } else {
+            // Nobody is watching our bird (everyone else is flying their own screen) -> send on score change
+            // (max every 600ms) or 2s heartbeat to keep HUD scores live and heartbeats fresh!
+            if (scoreChanged) {
+              if (!roundChanged && elapsedSinceLast < 600) return;
+            } else if (elapsedSinceLast < 2000) {
+              return;
+            }
+          }
+
           this.lastDuelTelemetrySentAt = now;
+          this._lastDuelTelemetryScore = this.score;
+          this._lastDuelTelemetryRound = sentRound;
+          this._duelTelemetryInFlight = true;
+          this._duelTelemetryInFlightAt = now;
 
           const sentLobbyId = this.activeDuelLobbyId;
           const sentEpoch = this._duelStateEpoch || 0;
-          const sentRound = this.duelRoundPlaying;
           const diff = this.getDifficultyParams();
           const pipeData = this.pipes.slice(0, 5).map(p => ({
             x: Number(p.x.toFixed(4)),
@@ -4409,6 +4560,16 @@
             speed: Number((diff.speed || CONFIG.baseSpeed).toFixed(4)),
             pipes: pipeData
           }).then(res => {
+            if (res && typeof res.serverTime === 'number' && Number.isFinite(res.serverTime)) {
+              const localNow = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+              const sampleOffset = res.serverTime - localNow;
+              if (this._specServerClockOffset === null) {
+                this._specServerClockOffset = sampleOffset;
+              } else {
+                const diffOffset = sampleOffset - this._specServerClockOffset;
+                this._specServerClockOffset += Math.abs(diffOffset) > 350 ? diffOffset * 0.35 : diffOffset * 0.06;
+              }
+            }
             if (
               !res ||
               !res.lobby ||
@@ -4428,7 +4589,9 @@
             } else {
               this.updateDuelLiveHUD();
             }
-          }).catch(() => {});
+          }).catch(() => {}).finally(() => {
+            this._duelTelemetryInFlight = false;
+          });
         }
 
         updateDuelLiveHUD() {
@@ -5398,8 +5561,8 @@
           const estServerNow = (this._specServerClockOffset !== null)
             ? (localNow + this._specServerClockOffset)
             : Date.now();
-          const targetRenderTs = estServerNow - 240;
-          if (!this._lastRenderServerTime || Math.abs(targetRenderTs - this._lastRenderServerTime) > 1100) {
+          const targetRenderTs = estServerNow - 360;
+          if (!this._lastRenderServerTime || Math.abs(targetRenderTs - this._lastRenderServerTime) > 1300) {
             this._lastRenderServerTime = targetRenderTs;
           } else {
             // Smooth frame-dt servo: advances continuously every frame (60Hz/120Hz/144Hz) without micro-freezes or snaps
@@ -5509,7 +5672,7 @@
           }
 
           if (renderServerTime >= last.ts) {
-            const overSec = Math.min(0.28, Math.max(0, (renderServerTime - last.ts) / 1000));
+            const overSec = Math.min(0.45, Math.max(0, (renderServerTime - last.ts) / 1000));
             const spd = (last.speed && last.speed > 0) ? last.speed : ((sim.speed && sim.speed > 0) ? sim.speed : defaultSpeed);
             const speedRatio = Math.min(2.0, spd / CONFIG.baseSpeed);
             const highSpeedFactor = Math.max(0, Math.min(1, (speedRatio - 1.15) / 0.70));
@@ -5552,7 +5715,7 @@
 
           let nextY;
           let curVy;
-          if (!snapB.isFlapTick && snapB.vy <= snapA.vy + 1.2 && spanSec <= 0.35) {
+          if (!snapB.isFlapTick && snapB.vy <= snapA.vy + 1.2 && spanSec <= 0.60) {
             // Pure ballistic fall/glide parabola blended forward from A and backward from B for seamless C1 continuity
             const dtFwd = spanSec * t;
             const dtBwd = spanSec * (1 - t);

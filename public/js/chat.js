@@ -51,6 +51,9 @@ class ChatManager {
 
     this.pollTimer = null;
     this.isPolling = false;
+    this._lastChatFetchAt = 0;
+    this._lastChatActivityAt = Date.now();
+    this._chatVisBound = false;
 
     this.initDOM();
     this.bindEvents();
@@ -490,8 +493,12 @@ class ChatManager {
       setTimeout(() => this.inputFieldEl.focus(), 150);
     }
 
-    // Trigger immediate poll
-    this.fetchMessages();
+    // Trigger immediate poll if stale and switch to snappy open-chat cadence
+    if (Date.now() - (this._lastChatFetchAt || 0) >= 2000) {
+      this.fetchMessages();
+    } else {
+      this.scheduleNextPoll();
+    }
   }
 
   closeChat() {
@@ -507,6 +514,7 @@ class ChatManager {
     if (this.feedbackToggleBtn) {
       this.feedbackToggleBtn.classList.remove('chat-open');
     }
+    this.scheduleNextPoll();
   }
 
   onRoundStart() {
@@ -549,6 +557,14 @@ class ChatManager {
     setTimeout(() => {
       this.flushPendingGlobalBroadcasts();
     }, 240);
+    // Catch up chat once after flight if >15s passed since last poll (0 requests during flight!)
+    if (typeof document === 'undefined' || !document.hidden) {
+      if (Date.now() - (this._lastChatFetchAt || 0) >= 15000) {
+        this.fetchMessages();
+      } else {
+        this.scheduleNextPoll();
+      }
+    }
   }
 
   setReply(id, username, snippet) {
@@ -728,7 +744,9 @@ class ChatManager {
       }
 
       if (data.message) {
+        this._lastChatActivityAt = Date.now();
         this.appendMessage(data.message, true);
+        this.scheduleNextPoll();
       }
     } catch (err) {
       console.warn('Chat send error:', err.message);
@@ -742,27 +760,81 @@ class ChatManager {
     }
   }
 
-  startPolling() {
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this._flightPollSkipCount = 0;
-    this.fetchMessages();
-    this.pollTimer = setInterval(() => {
+  getNextPollDelayMs() {
+    const now = Date.now();
+    const lastInputAt = (typeof window !== 'undefined' && window._flappyLastActivityAt)
+      ? window._flappyLastActivityAt
+      : now;
+    const isIdle = (now - lastInputAt) >= 120000;
+
+    if (this.isOpen) {
+      if (isIdle) return 30000;
+      const recentlyActive = (now - (this._lastChatActivityAt || 0)) < 45000;
+      return recentlyActive ? 4000 : 8000;
+    }
+    if (isIdle) return 60000;
+    if (Array.isArray(this.activeGiveaways) && this.activeGiveaways.length > 0) {
+      return 15000;
+    }
+    return 25000;
+  }
+
+  scheduleNextPoll(overrideDelayMs = null) {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (typeof document !== 'undefined' && document.hidden) {
+      return;
+    }
+    const delayMs = (typeof overrideDelayMs === 'number' && overrideDelayMs >= 0)
+      ? overrideDelayMs
+      : this.getNextPollDelayMs();
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
       if (typeof document !== 'undefined' && document.hidden) return;
-      // Throttle background polling during active flight (7.5s instead of 2.5s) to prevent main-thread micro-stutters
+      // Pause chat polling completely during active flight (zero network + zero GC micro-stutters)
       if (this.isPlayerInActiveRun()) {
-        this._flightPollSkipCount = (this._flightPollSkipCount || 0) + 1;
-        if (this._flightPollSkipCount < 3) return;
-        this._flightPollSkipCount = 0;
-      } else {
-        this._flightPollSkipCount = 0;
+        this.scheduleNextPoll(3500);
+        return;
       }
       this.fetchMessages();
-    }, 2500);
+    }, delayMs);
+  }
+
+  startPolling() {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (!this._chatVisBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this._chatVisBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (this.pollTimer) {
+            clearTimeout(this.pollTimer);
+            this.pollTimer = null;
+          }
+          return;
+        }
+        if (this.isPlayerInActiveRun()) {
+          this.scheduleNextPoll(3500);
+          return;
+        }
+        if (Date.now() - (this._lastChatFetchAt || 0) >= 12000) {
+          this.fetchMessages();
+        } else {
+          this.scheduleNextPoll();
+        }
+      });
+    }
+    this.fetchMessages();
   }
 
   async fetchMessages() {
     if (this.isPolling) return;
     this.isPolling = true;
+    this._lastChatFetchAt = Date.now();
 
     try {
       const since = this.lastFetchedTimestamp;
@@ -811,10 +883,12 @@ class ChatManager {
       if (messages.length > 0) {
         let hasNewExternalMsg = false;
         let hasAnnouncement = false;
+        let appendedAny = false;
         const myNameLower = (this.game.currentUser?.username || '').toLowerCase();
 
         for (const msg of messages) {
           if (!this.renderedMessageIds.has(msg.id)) {
+            appendedAny = true;
             const isMine = myNameLower && msg.usernameKey === myNameLower;
             this.appendMessage(msg, false);
 
@@ -827,6 +901,9 @@ class ChatManager {
               this.unreadCount++;
             }
           }
+        }
+        if (appendedAny) {
+          this._lastChatActivityAt = Date.now();
         }
 
         this.updateUnreadBadgeUI();
@@ -844,6 +921,7 @@ class ChatManager {
       // Quiet poll failure catch
     } finally {
       this.isPolling = false;
+      this.scheduleNextPoll();
     }
   }
 

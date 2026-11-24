@@ -235,10 +235,11 @@ class FlappyBirdUIAndProgression {
           }
         }
 
-        syncProgressionToServer() {
+        syncProgressionToServer(immediate = false) {
           if (!this.authToken || !this.currentUser) return;
           if (this._questsSyncTimer) clearTimeout(this._questsSyncTimer);
           const expectedUser = (this.currentUser.username || '').toLowerCase();
+          const delayMs = immediate ? 600 : 25000;
           this._questsSyncTimer = setTimeout(() => {
             this._questsSyncTimer = null;
             if (!this.authToken || !this.currentUser) return;
@@ -250,7 +251,7 @@ class FlappyBirdUIAndProgression {
                 if (res && res.careerStats) this.currentUser.careerStats = res.careerStats;
               })
               .catch(() => {});
-          }, 350);
+          }, delayMs);
         }
 
         reconcileTrollQuests() {
@@ -534,7 +535,7 @@ class FlappyBirdUIAndProgression {
           }
         }
 
-        recordTrollQuestRun(achievedScore, diffKey, extraFlapCount) {
+        recordTrollQuestRun(achievedScore, diffKey, extraFlapCount, options = {}) {
           const tq = this.trollQuests;
           const s = Number(achievedScore) || 0;
           const totalFlapsInRun = (Number(extraFlapCount) || 0) + 1;
@@ -569,10 +570,12 @@ class FlappyBirdUIAndProgression {
           }
 
           // Permanently lock in any completed Meme or Pokémon Quests so sequence/special quests stay unlocked forever!
+          let unlockedNewQuest = false;
           const allMemeItems = [...BIRD_SKINS, ...PIPE_SKINS].filter(i => i.reqMode === 'meme' && i.trollQuestId);
           allMemeItems.forEach(item => {
             const prog = this.getTrollQuestProgress(item.trollQuestId, item.reqScore);
             if (prog.unlocked) {
+              if (!tq.unlockedIds[item.trollQuestId]) unlockedNewQuest = true;
               tq.unlockedIds[item.trollQuestId] = true;
             }
           });
@@ -581,6 +584,7 @@ class FlappyBirdUIAndProgression {
           allPokeItems.forEach(item => {
             const prog = this.getPokemonQuestProgress(item.pokeQuestId);
             if (prog.unlocked) {
+              if (!tq.unlockedIds[item.pokeQuestId]) unlockedNewQuest = true;
               tq.unlockedIds[item.pokeQuestId] = true;
             } else {
               delete tq.unlockedIds[item.pokeQuestId];
@@ -588,7 +592,9 @@ class FlappyBirdUIAndProgression {
           });
 
           this.saveTrollQuests();
-          this.syncProgressionToServer();
+          if (!options || !options.skipImmediateSync) {
+            this.syncProgressionToServer(unlockedNewQuest);
+          }
         }
 
         getBestForDifficulty(diffKey) {
@@ -998,8 +1004,18 @@ class FlappyBirdUIAndProgression {
           modal.classList.toggle('active', Boolean(show));
         }
 
-        async syncAcceptedCookiesWithServer() {
+        async syncAcceptedCookiesWithServer(force = false) {
           try {
+            if (!force) {
+              let alreadySynced = false;
+              try {
+                alreadySynced = sessionStorage.getItem('flappy3d_cookie_synced') === '1';
+              } catch (_) {}
+              if (!alreadySynced && typeof document !== 'undefined' && /(?:^|;\s*)f3d_uid=/.test(document.cookie || '')) {
+                alreadySynced = true;
+              }
+              if (alreadySynced) return;
+            }
             const devId = this.getClientDeviceId();
             const known = this.getClientKnownAccounts();
             const headers = {
@@ -1014,6 +1030,9 @@ class FlappyBirdUIAndProgression {
               headers,
               body: JSON.stringify({ deviceId: devId, knownAccounts: known })
             });
+            if (res.ok) {
+              try { sessionStorage.setItem('flappy3d_cookie_synced', '1'); } catch (_) {}
+            }
             const data = await res.json().catch(() => null);
             if (data && data.banned) {
               this.showBannedScreen(true, data.banInfo || data);
@@ -1032,7 +1051,7 @@ class FlappyBirdUIAndProgression {
           if (!this.currentUser && !this.isAccountBanned) {
             this.toggleGuestLoginModal(true);
           }
-          this.syncAcceptedCookiesWithServer();
+          this.syncAcceptedCookiesWithServer(true);
         }
 
         getClientSignalHeaders() {
@@ -1153,20 +1172,25 @@ class FlappyBirdUIAndProgression {
 
         async initOnlineSession() {
           await this.initBanTokenPersistence();
+          let bootInfo = null;
           try {
-            const info = await this.apiRequest('/api/server-info');
+            // Combined bootstrap call: fetches server-info + session + leaderboards in 1 single request!
+            const bootUrl = this.authToken
+              ? '/api/server-info?withSession=1'
+              : '/api/server-info?withLeaderboard=1';
+            bootInfo = await this.apiRequest(bootUrl);
             const dot = document.getElementById('server-dot');
             if (dot) dot.classList.remove('offline');
             const lanEl = document.getElementById('lan-url-text');
             if (lanEl) {
-              if (info.lanAddresses && info.lanAddresses.length > 0) {
-                lanEl.textContent = `http://${info.lanAddresses[0]}:${info.port}`;
+              if (bootInfo.lanAddresses && bootInfo.lanAddresses.length > 0) {
+                lanEl.textContent = `http://${bootInfo.lanAddresses[0]}:${bootInfo.port}`;
               } else {
                 lanEl.textContent = window.location.origin;
               }
             }
-            if (info && info.banned) {
-              this.showBannedScreen(true, info.banInfo || info);
+            if (bootInfo && bootInfo.banned) {
+              this.showBannedScreen(true, bootInfo.banInfo || bootInfo);
               this.clearLoggedInUser(false);
               return;
             }
@@ -1191,37 +1215,61 @@ class FlappyBirdUIAndProgression {
           }
 
           if (this.hasAcceptedCookies()) {
-            this.syncAcceptedCookiesWithServer();
+            this.syncAcceptedCookiesWithServer(false);
           } else {
             this.showCookieConsentModal(true);
           }
 
+          const applyBootstrapLeaderboards = (payload) => {
+            if (!payload || !payload.leaderboards) return false;
+            this._lastLeaderboardFetchAt = Date.now();
+            this.leaderboards = payload.leaderboards;
+            if (payload.timeframeLeaderboards) {
+              this.timeframeLeaderboards = payload.timeframeLeaderboards;
+              try {
+                localStorage.setItem('flappy3d_cached_timeframe_lb', JSON.stringify(payload.timeframeLeaderboards));
+              } catch (_) {}
+            }
+            if (payload.resetBoundaries) {
+              this.resetBoundaries = payload.resetBoundaries;
+              if (typeof payload.resetBoundaries.serverTime === 'number') {
+                this.clientServerTimeOffset = payload.resetBoundaries.serverTime - Date.now();
+              }
+            }
+            try {
+              localStorage.setItem('flappy3d_cached_leaderboards', JSON.stringify(payload.leaderboards));
+            } catch (_) {}
+            if (typeof this.updateResetTimerUI === 'function') {
+              this.updateResetTimerUI();
+            }
+            this.renderLeaderboard();
+            return true;
+          };
+
           if (this.authToken) {
+            // Fast path: server returned combined session + leaderboards inside /api/server-info?withSession=1
+            if (bootInfo && typeof bootInfo.sessionValid === 'boolean') {
+              if (bootInfo.sessionValid && bootInfo.user) {
+                this.setLoggedInUser(bootInfo.user, this.authToken);
+                if (!applyBootstrapLeaderboards(bootInfo)) {
+                  await this.fetchLeaderboards();
+                }
+                return;
+              }
+              this.clearLoggedInUser(false);
+              if (!this.currentUser && this.hasAcceptedCookies()) {
+                this.toggleGuestLoginModal(true);
+              }
+              if (!applyBootstrapLeaderboards(bootInfo)) {
+                await this.fetchLeaderboards();
+              }
+              return;
+            }
+            // Fallback path for older backends without ?withSession=1 support
             try {
               const data = await this.apiRequest('/api/me');
               this.setLoggedInUser(data.user, this.authToken);
-              if (data.leaderboards) {
-                this.leaderboards = data.leaderboards;
-                if (data.timeframeLeaderboards) {
-                  this.timeframeLeaderboards = data.timeframeLeaderboards;
-                  try {
-                    localStorage.setItem('flappy3d_cached_timeframe_lb', JSON.stringify(data.timeframeLeaderboards));
-                  } catch (_) {}
-                }
-                if (data.resetBoundaries) {
-                  this.resetBoundaries = data.resetBoundaries;
-                  if (typeof data.resetBoundaries.serverTime === 'number') {
-                    this.clientServerTimeOffset = data.resetBoundaries.serverTime - Date.now();
-                  }
-                }
-                try {
-                  localStorage.setItem('flappy3d_cached_leaderboards', JSON.stringify(data.leaderboards));
-                } catch (_) {}
-                if (typeof this.updateResetTimerUI === 'function') {
-                  this.updateResetTimerUI();
-                }
-                this.renderLeaderboard();
-              }
+              applyBootstrapLeaderboards(data);
               return;
             } catch (_) {
               this.clearLoggedInUser(false);
@@ -1233,7 +1281,9 @@ class FlappyBirdUIAndProgression {
             this.toggleGuestLoginModal(true);
           }
 
-          await this.fetchLeaderboards();
+          if (!applyBootstrapLeaderboards(bootInfo)) {
+            await this.fetchLeaderboards();
+          }
         }
 
         getDefaultLeaderboardSnapshot() {
@@ -1689,9 +1739,6 @@ class FlappyBirdUIAndProgression {
           }
           if (typeof this.renderDuelCasesShop === 'function') {
             this.renderDuelCasesShop();
-          }
-          if (typeof this.prefetchRunSession === 'function') {
-            this.prefetchRunSession(this.selectedDifficulty);
           }
           if (this.chat && typeof this.chat.updateAdminToolsVisibility === 'function') {
             this.chat.updateAdminToolsVisibility();
@@ -5977,7 +6024,7 @@ class FlappyBirdUIAndProgression {
             if (this._dirtyLobbyLb) {
               this.renderLeaderboard();
             }
-            if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 4000)) {
+            if (!this._lastLeaderboardFetchAt || (Date.now() - this._lastLeaderboardFetchAt > 20000)) {
               this.fetchLeaderboards(this.lbShowAllPlayers);
             }
             if (typeof this.updateLeaderboardUniqueToggleUI === 'function') {

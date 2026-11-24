@@ -479,7 +479,7 @@ export class FlappyGameServerDO extends DurableObject {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       const url = new URL(request.url);
       const pathname = url.pathname;
@@ -489,9 +489,60 @@ export default {
         if (!env || !env.FLAPPY_GAME_DO) {
           return jsonErrorResponse(500, 'Server storage binding (FLAPPY_GAME_DO) is not configured.');
         }
+
+        // Edge-cache public GET /api/leaderboard responses for 12s so concurrent players
+        // share one Durable Object read instead of burning DO quota on every poll.
+        const hasBanSignal = Boolean(
+          request.headers.get('x-ban-token') ||
+          (request.headers.get('cookie') || '').includes('f3d_ban=')
+        );
+        const canEdgeCache = (
+          request.method === 'GET' &&
+          pathname === '/api/leaderboard' &&
+          !hasBanSignal
+        );
+        const edgeCache = (canEdgeCache && typeof caches !== 'undefined' && caches && caches.default)
+          ? caches.default
+          : null;
+        const cacheKey = edgeCache
+          ? new Request(`${url.origin}${pathname}${url.search}`, { method: 'GET' })
+          : null;
+
+        if (edgeCache && cacheKey) {
+          try {
+            const cached = await edgeCache.match(cacheKey);
+            if (cached) {
+              return cached;
+            }
+          } catch (_) {}
+        }
+
         const id = env.FLAPPY_GAME_DO.idFromName('global-flappy-server');
         const stub = env.FLAPPY_GAME_DO.get(id);
-        return await stub.fetch(request);
+        const doResponse = await stub.fetch(request);
+
+        if (canEdgeCache && doResponse && doResponse.status === 200) {
+          const cachedHeaders = new Headers(doResponse.headers);
+          cachedHeaders.set('Cache-Control', 'public, max-age=8, s-maxage=12');
+          const clientRes = new Response(doResponse.body, {
+            status: doResponse.status,
+            statusText: doResponse.statusText,
+            headers: cachedHeaders
+          });
+          if (edgeCache && cacheKey) {
+            try {
+              const cachePutPromise = edgeCache.put(cacheKey, clientRes.clone()).catch(() => {});
+              if (ctx && typeof ctx.waitUntil === 'function') {
+                ctx.waitUntil(cachePutPromise);
+              } else {
+                await cachePutPromise;
+              }
+            } catch (_) {}
+          }
+          return clientRes;
+        }
+
+        return doResponse;
       }
 
       // 2. Serve Live Database Manager UI at /database or /database/

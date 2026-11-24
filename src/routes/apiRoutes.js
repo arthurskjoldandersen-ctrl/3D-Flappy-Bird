@@ -1760,7 +1760,8 @@ async function handleApiRequest(req, res, pathname, port) {
   // Responds synchronously (no libuv/gzip queue!) so Render health checks NEVER stall or reset
   if (req.method === 'GET' && pathname === '/api/server-info') {
     const ua = String((req.headers && req.headers['user-agent']) || '');
-    const isHealthProbe = (!req.headers || (!req.headers.authorization && !req.headers.cookie)) &&
+    const wantsBootExtras = Boolean(parsedUrl.query && (parsedUrl.query.withSession === '1' || parsedUrl.query.withLeaderboard === '1'));
+    const isHealthProbe = !wantsBootExtras && (!req.headers || (!req.headers.authorization && !req.headers.cookie)) &&
       (/go-http-client|render|kube-probe|healthcheck/i.test(ua) || !ua);
     if (isHealthProbe) {
       return sendJSON(res, 200, {
@@ -1779,7 +1780,7 @@ async function handleApiRequest(req, res, pathname, port) {
     } else if (!banStatus.banned && reqCookies.f3d_ban) {
       setCookies.push(buildClearBanCookie());
     }
-    return sendJSON(res, 200, {
+    const payload = {
       status: 'ok',
       port,
       lanAddresses: getLocalAddresses(),
@@ -1798,7 +1799,28 @@ async function handleApiRequest(req, res, pathname, port) {
         blockDuelEloGapOver150: Boolean(db.adminSettings && db.adminSettings.blockDuelEloGapOver150)
       },
       storageWriteLimited: Boolean(typeof globalThis !== 'undefined' && globalThis.__FLAPPY_CF_WRITE_LIMITED__)
-    }, setCookies, { noGzip: true });
+    };
+
+    const wantsSession = parsedUrl.query && parsedUrl.query.withSession === '1';
+    const wantsLeaderboard = parsedUrl.query && parsedUrl.query.withLeaderboard === '1';
+    if (!banStatus.banned && (wantsSession || wantsLeaderboard)) {
+      const allTf = buildAllTimeframeLeaderboards(100);
+      payload.leaderboards = allTf.all;
+      payload.timeframeLeaderboards = {
+        all: allTf.all,
+        weekly: allTf.weekly,
+        daily: allTf.daily
+      };
+      payload.resetBoundaries = allTf.resetBoundaries;
+      if (wantsSession) {
+        const auth = getAuthenticatedUser(req);
+        payload.sessionValid = Boolean(auth && auth.user);
+        payload.user = (auth && auth.user) ? formatClientUserPayload(auth.user) : null;
+      }
+      return sendJSON(res, 200, payload, setCookies);
+    }
+
+    return sendJSON(res, 200, payload, setCookies, { noGzip: true });
   }
 
   if (req.method === 'GET' && pathname === '/api/ban-status') {
@@ -2395,7 +2417,7 @@ async function handleApiRequest(req, res, pathname, port) {
       return sendJSON(res, 401, { error: 'Authentication required to submit scores.' });
     }
 
-    const { runId, flapTicks, totalTicks, claimedScore, startSpeedMult, clientWallDurationMs } = await readJsonBody(req);
+    const { runId, flapTicks, totalTicks, claimedScore, startSpeedMult, clientWallDurationMs, progression } = await readJsonBody(req);
     const cleanStartSpeedMult = (typeof startSpeedMult === 'number' && Number.isFinite(startSpeedMult))
       ? Math.max(1.0, Math.min(2.0, Math.round(startSpeedMult * 10) / 10))
       : 1.0;
@@ -2465,7 +2487,15 @@ async function handleApiRequest(req, res, pathname, port) {
       });
     }
 
+    if (progression && typeof progression === 'object') {
+      mergeUserProgressionData(auth.user, progression, false);
+    }
+
     const resultPayload = processVerifiedRunSubmission(auth.user, run.difficulty, verification.verifiedScore, { leanDifficultyOnly: true });
+    if (progression && typeof progression === 'object') {
+      resultPayload.trollQuests = auth.user.trollQuests || null;
+      resultPayload.careerStats = auth.user.careerStats || null;
+    }
 
     // Piggyback a signed pre-issued run token for instant 0ms "Play Again" without an extra /api/run/start round-trip
     if (run.difficulty !== 'extreme' || hasUnlockedExtremeMode(auth.user)) {
@@ -3295,7 +3325,8 @@ async function handleApiRequest(req, res, pathname, port) {
       }
 
       return sendJSON(res, 200, {
-        lobby: serializeDuelLobby(lobby, true)
+        lobby: serializeDuelLobby(lobby, true),
+        serverTime: Date.now()
       });
     }
 
