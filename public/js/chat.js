@@ -277,7 +277,7 @@ class ChatManager {
       }
     });
 
-    // 8. Event delegation for Reply buttons in message list
+    // 8. Event delegation for Reply buttons & clickable Player Profile avatars/names in message list
     if (this.messagesListEl) {
       this.messagesListEl.addEventListener('click', (e) => {
         const replyBtn = e.target.closest('.chat-reply-action-btn');
@@ -288,6 +288,16 @@ class ChatManager {
           const msgCard = replyBtn.closest('.chat-message-item');
           const snippet = msgCard ? msgCard.querySelector('.chat-text')?.textContent || '' : '';
           this.setReply(msgId, username, snippet);
+          return;
+        }
+        const profileTrigger = e.target.closest('[data-profile-user]');
+        if (profileTrigger) {
+          e.stopPropagation();
+          if (this.isPlayerInActiveRun()) return;
+          const targetUser = String(profileTrigger.getAttribute('data-profile-user') || '').trim();
+          if (targetUser && this.game && typeof this.game.openPublicProfileModal === 'function') {
+            this.game.openPublicProfileModal(targetUser);
+          }
         }
       });
     }
@@ -1021,6 +1031,7 @@ class ChatManager {
     card.setAttribute('data-msg-id', msg.id);
 
     const isMeDonut = Boolean(msg.isMeDonut || (msg.usernameKey === 'medonut'));
+    const isGuestSender = Boolean(!msg.usernameKey || String(msg.usernameKey).startsWith('guest_'));
     const safeName = this.escape(msg.username || 'Player');
     const safeText = this.escape(msg.text || '');
 
@@ -1035,11 +1046,19 @@ class ChatManager {
       `;
     }
 
+    const avatarHtml = (!isGuestSender && msg.username)
+      ? `<button type="button" class="chat-avatar chat-avatar-clickable" data-profile-user="${safeName}" title="View ${safeName}'s profile" aria-label="View ${safeName}'s profile">${msg.avatar || '🐤'}</button>`
+      : `<div class="chat-avatar" title="${safeName} (Guest)">${msg.avatar || '🐤'}</div>`;
+
+    const senderProfileAttr = (!isGuestSender && msg.username)
+      ? ` data-profile-user="${safeName}" title="View ${safeName}'s profile"`
+      : '';
+
     card.innerHTML = `
-      <div class="chat-avatar" title="${safeName}">${msg.avatar || '🐤'}</div>
+      ${avatarHtml}
       <div class="chat-content">
         <div class="chat-msg-header">
-          <span class="chat-sender-name ${isMeDonut ? 'medonut-sender' : ''}">
+          <span class="chat-sender-name ${isMeDonut ? 'medonut-sender' : ''} ${(!isGuestSender && msg.username) ? 'chat-profile-name-clickable' : ''}"${senderProfileAttr}>
             ${safeName}
             ${isMeDonut ? '<span class="medonut-vip-tag">👑 VIP</span>' : ''}
           </span>

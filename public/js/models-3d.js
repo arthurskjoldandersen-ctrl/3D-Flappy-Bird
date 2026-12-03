@@ -180,18 +180,34 @@ class FlappyBird3DModels {
           );
           sunGroup.add(sunCore, sunHalo);
           sunGroup.position.set(22, 16, -34);
+          this.sunGroup = sunGroup;
           this.scene.add(sunGroup);
 
           const groundGeo = new THREE.BoxGeometry(120, 0.6, 32);
           const groundMesh = new THREE.Mesh(groundGeo, this.materials.groundTop);
           groundMesh.position.set(0, CONFIG.groundY - 0.3, -2);
           groundMesh.receiveShadow = true;
+          this.groundMesh = groundMesh;
           this.scene.add(groundMesh);
 
           const dirtGeo = new THREE.BoxGeometry(120, 6.0, 32);
           const dirtMesh = new THREE.Mesh(dirtGeo, this.materials.groundDirt);
           dirtMesh.position.set(0, CONFIG.groundY - 3.6, -2);
+          this.dirtMesh = dirtMesh;
           this.scene.add(dirtMesh);
+
+          // Minimal translucent floor line shown ONLY when terrain is hidden for custom backgrounds
+          // so 100% of the custom picture/drawing/video stays visible while keeping the floor hitbox clear
+          const minimalLineGeo = new THREE.BoxGeometry(120, 0.08, 0.6);
+          const minimalLineMat = new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.42
+          });
+          this.minimalGroundLine = new THREE.Mesh(minimalLineGeo, minimalLineMat);
+          this.minimalGroundLine.position.set(0, CONFIG.groundY - 0.04, 0);
+          this.minimalGroundLine.visible = false;
+          this.scene.add(this.minimalGroundLine);
 
           for (let i = 0; i < 12; i++) {
             const cloud = this.createFluffyCloud();
@@ -5422,8 +5438,11 @@ class FlappyBird3DModels {
         // 3D BACKGROUND SKINS, ANIMATED PATTERNS & 15-FRAME VIDEO LOOP
         // ------------------------------------------------------------------------
         applyCoverAspectToBgTexture(tex) {
-          if (!tex || !tex.image || !tex.image.width || !tex.image.height) return;
-          const imgAspect = tex.image.width / tex.image.height;
+          if (!tex || !tex.image) return;
+          const srcW = tex.image.videoWidth || tex.image.naturalWidth || tex.image.width || 0;
+          const srcH = tex.image.videoHeight || tex.image.naturalHeight || tex.image.height || 0;
+          if (!srcW || !srcH) return;
+          const imgAspect = srcW / srcH;
           const viewAspect = Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight);
           if (imgAspect > viewAspect) {
             const rx = viewAspect / imgAspect;
@@ -5433,6 +5452,43 @@ class FlappyBird3DModels {
             const ry = imgAspect / viewAspect;
             tex.repeat.set(1, ry);
             tex.offset.set(0, (1 - ry) * 0.5);
+          }
+        }
+
+        disposeActiveBgVideoElement() {
+          if (this._bgVideoTexture) {
+            try { this._bgVideoTexture.dispose(); } catch (_) {}
+            this._bgVideoTexture = null;
+          }
+          if (this._bgVideoEl) {
+            try { this._bgVideoEl.pause(); } catch (_) {}
+            try { this._bgVideoEl.removeAttribute('src'); this._bgVideoEl.load(); } catch (_) {}
+            this._bgVideoEl = null;
+          }
+          if (this._bgVideoObjUrl) {
+            try { URL.revokeObjectURL(this._bgVideoObjUrl); } catch (_) {}
+            this._bgVideoObjUrl = null;
+          }
+          this._bgVideoTrimStart = 0;
+          this._bgVideoTrimEnd = 0;
+          this._bgVideoAspectApplied = false;
+        }
+
+        dataUrlToBlobUrlSafe(dataUrl) {
+          try {
+            if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
+            const commaIdx = dataUrl.indexOf(',');
+            if (commaIdx === -1) return null;
+            const header = dataUrl.slice(5, commaIdx);
+            const mime = header.split(';')[0] || 'video/mp4';
+            const binStr = atob(dataUrl.slice(commaIdx + 1));
+            const len = binStr.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+            const blob = new Blob([bytes], { type: mime });
+            return URL.createObjectURL(blob);
+          } catch (_) {
+            return null;
           }
         }
 
@@ -5453,9 +5509,55 @@ class FlappyBird3DModels {
           this.applyCoverAspectToBgTexture(tex);
         }
 
+        isCustomFullMediaBackground(bgItemOrId) {
+          const bgId = typeof bgItemOrId === 'string'
+            ? bgItemOrId
+            : (bgItemOrId && bgItemOrId.id ? bgItemOrId.id : '');
+          return bgId === 'bg_custom_image' || bgId === 'bg_custom_draw' || bgId === 'bg_custom_video';
+        }
+
+        updateEnvironmentSceneryVisibility(bgItem = null) {
+          const activeBg = bgItem || this.currentBackgroundSkin || null;
+          const isCustomBg = this.isCustomFullMediaBackground(activeBg);
+          const hideScenery = Boolean(isCustomBg && this.settings && this.settings.hideCustomBgScenery);
+          this._sceneryHiddenForCustomBg = hideScenery;
+
+          if (this.sunGroup) this.sunGroup.visible = !hideScenery;
+          if (this.groundMesh) this.groundMesh.visible = !hideScenery;
+          if (this.dirtMesh) this.dirtMesh.visible = !hideScenery;
+          if (this.minimalGroundLine) this.minimalGroundLine.visible = hideScenery;
+
+          if (Array.isArray(this.clouds)) {
+            for (let i = 0; i < this.clouds.length; i++) {
+              if (this.clouds[i] && this.clouds[i].mesh) {
+                this.clouds[i].mesh.visible = !hideScenery;
+              }
+            }
+          }
+          if (Array.isArray(this.sceneryItems)) {
+            for (let i = 0; i < this.sceneryItems.length; i++) {
+              if (this.sceneryItems[i] && this.sceneryItems[i].mesh) {
+                this.sceneryItems[i].mesh.visible = !hideScenery;
+              }
+            }
+          }
+          if (this.scene && this.scene.fog) {
+            if (hideScenery) {
+              this.scene.fog.density = 0;
+            } else if (!activeBg || activeBg.id === 'bg_classic' || activeBg.pattern === 'default_theme') {
+              this.scene.fog.density = 0.014;
+            } else {
+              this.scene.fog.density = typeof activeBg.fogDensity === 'number' ? activeBg.fogDensity : 0.004;
+            }
+          }
+        }
+
         applyBackgroundVisualsOnly(bgItem) {
           this.currentBackgroundSkin = bgItem || null;
           if (!this.scene || !this.renderer) return;
+
+          this.disposeActiveBgVideoElement();
+          this.updateEnvironmentSceneryVisibility(bgItem);
 
           if (!bgItem || bgItem.id === 'bg_classic' || bgItem.pattern === 'default_theme') {
             this.scene.background = null;
@@ -5480,7 +5582,9 @@ class FlappyBird3DModels {
 
           if (this.scene.fog) {
             this.scene.fog.color.setHex(bgItem.fogHex || bgItem.bgHex || 0x1e293b);
-            this.scene.fog.density = typeof bgItem.fogDensity === 'number' ? bgItem.fogDensity : 0.004;
+            this.scene.fog.density = this._sceneryHiddenForCustomBg
+              ? 0
+              : (typeof bgItem.fogDensity === 'number' ? bgItem.fogDensity : 0.004);
           }
           if (typeof bgItem.bgHex === 'number') {
             this.renderer.setClearColor(bgItem.bgHex, 1);
@@ -5529,7 +5633,73 @@ class FlappyBird3DModels {
 
           if (bgItem.id === 'bg_custom_video') {
             this._activeBgCanvas = null;
+            this._bgVideoTextures = null;
             const vidObj = (this.currentUser && this.currentUser.customBackgroundVideo) || this._localCustomVideoObj;
+
+            // 1. New Real HD Video Playback via THREE.VideoTexture (up to 30s trimmed loop!)
+            if (vidObj && typeof vidObj.videoDataUrl === 'string' && vidObj.videoDataUrl.length > 32 && typeof document !== 'undefined') {
+              // Show crisp HD poster immediately while video decodes (zero black flash)
+              if (vidObj.poster && typeof Image === 'function') {
+                const pImg = new Image();
+                pImg.onload = () => {
+                  if (!this.currentBackgroundSkin || this.currentBackgroundSkin.id !== 'bg_custom_video') return;
+                  if (this._bgVideoTexture) return;
+                  const pTex = new THREE.Texture(pImg);
+                  this.configureCrispBgTexture(pTex);
+                  this.scene.background = pTex;
+                };
+                pImg.src = vidObj.poster;
+              }
+
+              const videoEl = document.createElement('video');
+              videoEl.muted = true;
+              videoEl.playsInline = true;
+              videoEl.loop = true;
+              videoEl.preload = 'auto';
+              videoEl.crossOrigin = 'anonymous';
+              const blobUrl = this.dataUrlToBlobUrlSafe(vidObj.videoDataUrl);
+              this._bgVideoObjUrl = blobUrl || null;
+              videoEl.src = blobUrl || vidObj.videoDataUrl;
+
+              const trimStart = Math.max(0, Number(vidObj.startSec) || 0);
+              const trimEnd = Number(vidObj.endSec) || 0;
+              this._bgVideoEl = videoEl;
+              this._bgVideoTrimStart = trimStart;
+              this._bgVideoTrimEnd = trimEnd;
+              this._bgVideoAspectApplied = false;
+
+              const attachVideoTexture = () => {
+                if (this._bgVideoEl !== videoEl) return;
+                if (!this.currentBackgroundSkin || this.currentBackgroundSkin.id !== 'bg_custom_video') return;
+                if (trimStart > 0 && videoEl.currentTime < trimStart - 0.05) {
+                  try { videoEl.currentTime = trimStart; } catch (_) {}
+                }
+                if (!this._bgVideoTexture) {
+                  const vTex = new THREE.VideoTexture(videoEl);
+                  this.configureCrispBgTexture(vTex);
+                  this._bgVideoTexture = vTex;
+                  this.scene.background = vTex;
+                } else {
+                  this.applyCoverAspectToBgTexture(this._bgVideoTexture);
+                }
+                if (videoEl.videoWidth > 0) {
+                  this._bgVideoAspectApplied = true;
+                }
+                videoEl.play().catch(() => {});
+              };
+
+              videoEl.addEventListener('loadedmetadata', attachVideoTexture, { once: true });
+              videoEl.addEventListener('loadeddata', attachVideoTexture, { once: true });
+              videoEl.addEventListener('canplay', () => {
+                if (this._bgVideoEl === videoEl && videoEl.paused) {
+                  videoEl.play().catch(() => {});
+                }
+              });
+              try { videoEl.load(); } catch (_) {}
+              return;
+            }
+
+            // 2. Legacy multi-frame loop fallback for previously uploaded videos
             const frames = (vidObj && Array.isArray(vidObj.frames)) ? vidObj.frames.slice(0, 60) : [];
             if (frames.length > 0 && typeof Image === 'function') {
               const texList = new Array(frames.length).fill(null);
@@ -5585,6 +5755,29 @@ class FlappyBird3DModels {
           const bg = this.currentBackgroundSkin;
           if (!bg || !this.scene) return;
           const nowMs = Date.now();
+
+          // Real HD Video Texture loop enforcement (trimmed [startSec, endSec], max 30s)
+          if (bg.id === 'bg_custom_video' && this._bgVideoEl) {
+            const vEl = this._bgVideoEl;
+            if (vEl.readyState >= 2) {
+              if (vEl.paused) {
+                vEl.play().catch(() => {});
+              }
+              if (!this._bgVideoAspectApplied && this._bgVideoTexture && vEl.videoWidth > 0) {
+                this.applyCoverAspectToBgTexture(this._bgVideoTexture);
+                this._bgVideoAspectApplied = true;
+              }
+              const trimStart = Math.max(0, Number(this._bgVideoTrimStart) || 0);
+              const rawDur = (Number.isFinite(vEl.duration) && vEl.duration > 0) ? vEl.duration : 30;
+              const trimEnd = (this._bgVideoTrimEnd > trimStart + 0.1)
+                ? Math.min(rawDur, this._bgVideoTrimEnd, trimStart + 30.0)
+                : Math.min(rawDur, trimStart + 30.0);
+              if (vEl.currentTime < trimStart - 0.08 || vEl.currentTime >= trimEnd - 0.04) {
+                try { vEl.currentTime = trimStart; } catch (_) {}
+              }
+            }
+            return;
+          }
 
           if (bg.id === 'bg_custom_video' && Array.isArray(this._bgVideoTextures) && this._bgVideoTextures.length > 1) {
             const targetFps = Math.max(7.5, Math.min(30, Number(this._bgVideoFps) || 30));

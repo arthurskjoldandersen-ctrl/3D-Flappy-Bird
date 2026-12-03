@@ -612,11 +612,257 @@ class FlappyBirdUIAndProgression {
           );
         }
 
+        hasActivePirateToken() {
+          if (!this.currentUser) return false;
+          return (Number(this.currentUser.pirateTokenExpiresAt) || 0) > Date.now();
+        }
+
+        formatPiratePassRemaining(expiresAt) {
+          const remMs = Math.max(0, (Number(expiresAt) || 0) - Date.now());
+          if (remMs <= 0) return 'Expired';
+          const totalMin = Math.ceil(remMs / 60000);
+          const days = Math.floor(totalMin / (60 * 24));
+          const hours = Math.floor((totalMin % (60 * 24)) / 60);
+          const mins = totalMin % 60;
+          if (days > 0) return `${days}d ${hours}h ${mins}m remaining`;
+          if (hours > 0) return `${hours}h ${mins}m remaining`;
+          return `${mins}m remaining`;
+        }
+
+        updatePiratePassBanners() {
+          const isActive = this.hasActivePirateToken();
+          const expAt = Number(this.currentUser && this.currentUser.pirateTokenExpiresAt) || 0;
+          const remStr = isActive ? this.formatPiratePassRemaining(expAt) : '';
+
+          const lobbyBanner = document.getElementById('pirate-pass-lobby-banner');
+          const lobbyTimer = document.getElementById('pirate-pass-lobby-timer');
+          const lockerBanner = document.getElementById('pirate-pass-locker-banner');
+          const lockerTimer = document.getElementById('pirate-pass-locker-timer');
+
+          if (lobbyBanner) lobbyBanner.style.display = isActive ? 'flex' : 'none';
+          if (lobbyTimer && isActive) lobbyTimer.textContent = remStr;
+          if (lockerBanner) lockerBanner.style.display = isActive ? 'flex' : 'none';
+          if (lockerTimer && isActive) lockerTimer.textContent = remStr;
+
+          const lockerBtn = document.getElementById('btn-pirate-banner-locker');
+          if (lockerBtn && !lockerBtn._pirateBound) {
+            lockerBtn._pirateBound = true;
+            lockerBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.switchView('skins');
+            });
+          }
+          const replayBtn = document.getElementById('btn-pirate-banner-replay');
+          if (replayBtn && !replayBtn._pirateBound) {
+            replayBtn._pirateBound = true;
+            replayBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.showPirateShopTokenAnimation({
+                isReplay: true,
+                expiresAt: Number(this.currentUser && this.currentUser.pirateTokenExpiresAt) || 0
+              });
+            });
+          }
+
+          // If Pirate Pass just expired while the player had the page open, reconcile unowned equipped skins
+          if (this._wasPirateTokenActive && !isActive) {
+            this._wasPirateTokenActive = false;
+            if (typeof this.validateAndReconcileEquippedSkins === 'function') {
+              this.validateAndReconcileEquippedSkins();
+            }
+            if (typeof this.renderAllCosmeticGrids === 'function') {
+              this.renderAllCosmeticGrids();
+            }
+          } else {
+            this._wasPirateTokenActive = isActive;
+          }
+        }
+
+        closePirateShopTokenAnimation() {
+          const overlay = document.getElementById('pirate-token-overlay');
+          if (overlay) {
+            overlay.style.display = 'none';
+            overlay.classList.remove('active');
+          }
+          const burst = document.getElementById('pirate-coin-burst');
+          if (burst) burst.innerHTML = '';
+        }
+
+        showPirateShopTokenAnimation(options = {}) {
+          const overlay = document.getElementById('pirate-token-overlay');
+          if (!overlay) return;
+
+          const isReplay = Boolean(options && options.isReplay);
+          const pipeNumber = Number(options && options.pipeNumber) || 0;
+          const expiresAt = Number(options && options.expiresAt) || Number(this.currentUser && this.currentUser.pirateTokenExpiresAt) || (Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+          const subtitleEl = document.getElementById('pirate-token-subtitle');
+          if (subtitleEl) {
+            subtitleEl.textContent = pipeNumber > 0
+              ? `Ahoy! You hit the 1-in-50,000 Pirate Shop Token on Pipe #${pipeNumber}!`
+              : 'Ahoy! You discovered the legendary 1-in-50,000 Pirate Shop Token!';
+          }
+          const expiryEl = document.getElementById('pirate-reveal-expiry-text');
+          if (expiryEl) {
+            expiryEl.textContent = `⏳ Active for ${this.formatPiratePassRemaining(expiresAt)} (7-Day Full Access)`;
+          }
+
+          // Re-trigger spinning 3D token entrance cleanly
+          const coinWrap = document.getElementById('pirate-token-coin-wrap');
+          if (coinWrap) {
+            const coinEl = coinWrap.querySelector('.pirate-token-coin');
+            if (coinEl) {
+              coinEl.style.animation = 'none';
+              void coinEl.offsetWidth;
+              coinEl.style.animation = '';
+            }
+          }
+
+          // Spawn exploding gold doubloons & sparkles
+          const burstEl = document.getElementById('pirate-coin-burst');
+          if (burstEl) {
+            burstEl.innerHTML = '';
+            const glyphs = ['🪙', '🏴‍☠️', '✨', '💎', '⭐', '🪙'];
+            for (let i = 0; i < 28; i++) {
+              const p = document.createElement('span');
+              p.className = 'pirate-coin-particle';
+              p.textContent = glyphs[i % glyphs.length];
+              const angle = (Math.PI * 2 * i) / 28 + (Math.random() * 0.25 - 0.125);
+              const dist = 160 + Math.random() * 240;
+              const dx = Math.round(Math.cos(angle) * dist);
+              const dy = Math.round(Math.sin(angle) * dist);
+              const rot = Math.round((Math.random() > 0.5 ? 1 : -1) * (240 + Math.random() * 480));
+              const dur = (1.35 + Math.random() * 0.95).toFixed(2);
+              const delay = (Math.random() * 0.35).toFixed(2);
+              p.style.setProperty('--dx', `${dx}px`);
+              p.style.setProperty('--dy', `${dy}px`);
+              p.style.setProperty('--rot', `${rot}deg`);
+              p.style.setProperty('--dur', `${dur}s`);
+              p.style.setProperty('--delay', `${delay}s`);
+              burstEl.appendChild(p);
+            }
+          }
+
+          overlay.style.display = 'flex';
+          overlay.classList.add('active');
+
+          if (this.sound && typeof this.sound.playPirateShopFanfare === 'function') {
+            this.sound.playPirateShopFanfare();
+          }
+
+          const openLockerBtn = document.getElementById('btn-pirate-open-locker');
+          if (openLockerBtn) {
+            openLockerBtn.onclick = (e) => {
+              e.stopPropagation();
+              this.closePirateShopTokenAnimation();
+              this.switchView('skins');
+            };
+          }
+          const closeBtn = document.getElementById('btn-pirate-claim-close');
+          if (closeBtn) {
+            closeBtn.onclick = (e) => {
+              e.stopPropagation();
+              this.closePirateShopTokenAnimation();
+            };
+          }
+          overlay.onclick = (e) => {
+            if (e.target === overlay) this.closePirateShopTokenAnimation();
+          };
+
+          if (!isReplay) {
+            this._pendingPirateTokenReveal = null;
+            if (this.currentUser) {
+              this.currentUser.pirateTokenPendingAnimation = false;
+            }
+            this.updatePiratePassBanners();
+            if (typeof this.renderAllCosmeticGrids === 'function') {
+              this.renderAllCosmeticGrids();
+            }
+            if (this.authToken) {
+              this.apiRequest('/api/user/pirate-token-ack', 'POST', {}).catch(() => {});
+            }
+          }
+        }
+
+        checkAndTriggerPendingPirateAnimation() {
+          // STRICT: Only play the Pirate Shop Token animation when safely back on the Lobby Menu so it NEVER ruins a run!
+          if (typeof GAME_STATE !== 'undefined' && this.state !== GAME_STATE.START) return;
+          if (this.currentAppView !== 'lobby') return;
+          if (typeof document !== 'undefined' && document.body && document.body.classList.contains('in-game')) return;
+          if (this.activeDuelLobbyId && this.activeDuelLobby && this.activeDuelLobby.status !== 'waiting' && this.activeDuelLobby.status !== 'finished') {
+            return;
+          }
+          const overlay = document.getElementById('pirate-token-overlay');
+          if (overlay && overlay.classList.contains('active')) return;
+
+          const pendingLocal = this._pendingPirateTokenReveal;
+          const pendingServer = Boolean(this.currentUser && this.currentUser.pirateTokenPendingAnimation && this.hasActivePirateToken());
+          if (!pendingLocal && !pendingServer) return;
+
+          if (this._pirateRevealTimer) clearTimeout(this._pirateRevealTimer);
+          const revealOpts = pendingLocal
+            ? { ...pendingLocal, isReplay: false }
+            : { expiresAt: Number(this.currentUser.pirateTokenExpiresAt) || 0, pipeNumber: 0, isReplay: false };
+          this._pirateRevealTimer = setTimeout(() => {
+            this._pirateRevealTimer = null;
+            if (typeof GAME_STATE !== 'undefined' && this.state !== GAME_STATE.START) return;
+            if (this.currentAppView !== 'lobby') return;
+            if (typeof document !== 'undefined' && document.body && document.body.classList.contains('in-game')) return;
+            this.showPirateShopTokenAnimation(revealOpts);
+          }, 260);
+        }
+
+        isCosmeticUnlockedWithoutPiratePass(item) {
+          if (!item) return false;
+          if (this.currentUser && Array.isArray(this.currentUser.adminLockedSkins) && this.currentUser.adminLockedSkins.includes(item.id)) {
+            return false;
+          }
+          if (this.currentUser && Array.isArray(this.currentUser.grantedSkins) && this.currentUser.grantedSkins.includes(item.id)) {
+            return true;
+          }
+          if (item.kind === 'bg' || item.reqMode === 'case') {
+            if (item.id === 'bg_classic' || item.reqScore <= 0) return true;
+            if (this.currentUser && Array.isArray(this.currentUser.unlockedBackgrounds) && this.currentUser.unlockedBackgrounds.includes(item.id)) {
+              return true;
+            }
+            return false;
+          }
+          if (item.reqMode === 'leaderboard') {
+            if (!this.currentUser) return false;
+            if (item.lbTimeframe === 'all') {
+              if (Array.isArray(this.currentUser.activeAllTimeLbSkins)) {
+                return this.currentUser.activeAllTimeLbSkins.includes(item.id);
+              }
+              const liveRank = this.getCurrentPlayerUniqueLeaderboardRank(item.lbMode, 'all');
+              if (liveRank <= 0 || liveRank > 3) return false;
+              return liveRank === 1 || liveRank === item.lbRank;
+            }
+            return Array.isArray(this.currentUser.unlockedLeaderboardSkins) && this.currentUser.unlockedLeaderboardSkins.includes(item.id);
+          }
+          if (item.reqMode === 'meme' && item.trollQuestId) {
+            return this.getTrollQuestProgress(item.trollQuestId, item.reqScore).unlocked;
+          }
+          if (item.reqMode === 'pokemon' && item.pokeQuestId) {
+            return this.getPokemonQuestProgress(item.pokeQuestId).unlocked;
+          }
+          if (item.reqScore <= 0) return true;
+          const anyBest = this.getHighestScoreAnyMode();
+          if (item.altScore && anyBest >= item.altScore) return true;
+          if (item.reqMode === 'any') {
+            return anyBest >= item.reqScore;
+          }
+          return this.getBestForDifficulty(item.reqMode) >= item.reqScore;
+        }
+
         isCosmeticUnlocked(item) {
           if (!item) return false;
           // Priority 1: Admin-locked skins stay locked and cannot be unlocked until MeDonut unlocks them
           if (this.currentUser && Array.isArray(this.currentUser.adminLockedSkins) && this.currentUser.adminLockedSkins.includes(item.id)) {
             return false;
+          }
+          // Priority 1.5: Active 7-day Pirate Shop Token unlocks EVERY bird, pipe, and background skin!
+          if (this.hasActivePirateToken()) {
+            return true;
           }
           // Priority 2: Admin-granted skins are unlocked immediately
           if (this.currentUser && Array.isArray(this.currentUser.grantedSkins) && this.currentUser.grantedSkins.includes(item.id)) {
@@ -1740,6 +1986,12 @@ class FlappyBirdUIAndProgression {
           if (typeof this.renderDuelCasesShop === 'function') {
             this.renderDuelCasesShop();
           }
+          if (typeof this.updatePiratePassBanners === 'function') {
+            this.updatePiratePassBanners();
+          }
+          if (typeof this.checkAndTriggerPendingPirateAnimation === 'function') {
+            this.checkAndTriggerPendingPirateAnimation();
+          }
           if (this.chat && typeof this.chat.updateAdminToolsVisibility === 'function') {
             this.chat.updateAdminToolsVisibility();
           }
@@ -1799,6 +2051,10 @@ class FlappyBirdUIAndProgression {
           this.renderLeaderboard();
           if (typeof this.updateDuelShopCoinsUI === 'function') {
             this.updateDuelShopCoinsUI(0);
+          }
+          this._pendingPirateTokenReveal = null;
+          if (typeof this.updatePiratePassBanners === 'function') {
+            this.updatePiratePassBanners();
           }
           if (this.chat && typeof this.chat.updateAdminToolsVisibility === 'function') {
             this.chat.updateAdminToolsVisibility();
@@ -1882,11 +2138,236 @@ class FlappyBirdUIAndProgression {
           }
         }
 
+        stopPublicProfileBackgroundLoop() {
+          if (this._publicProfileBgTimer) {
+            clearInterval(this._publicProfileBgTimer);
+            this._publicProfileBgTimer = null;
+          }
+          if (this._publicProfileBgRaf) {
+            cancelAnimationFrame(this._publicProfileBgRaf);
+            this._publicProfileBgRaf = null;
+          }
+          const vidEl = document.getElementById('public-profile-bg-video');
+          if (vidEl) {
+            try { vidEl.pause(); } catch (_) {}
+            try { vidEl.removeAttribute('src'); vidEl.load(); } catch (_) {}
+            vidEl.style.display = 'none';
+          }
+          if (this._publicProfileBgObjUrl) {
+            try { URL.revokeObjectURL(this._publicProfileBgObjUrl); } catch (_) {}
+            this._publicProfileBgObjUrl = null;
+          }
+        }
+
+        applyPublicProfileBackground(profileData) {
+          this.stopPublicProfileBackgroundLoop();
+          const cardEl = document.getElementById('public-profile-card');
+          const canvasEl = document.getElementById('public-profile-bg-canvas');
+          const imgEl = document.getElementById('public-profile-bg-img');
+          const vidEl = document.getElementById('public-profile-bg-video');
+          const bgSwatch = document.getElementById('public-bg-swatch');
+          const bgName = document.getElementById('public-bg-name');
+          if (!cardEl || !canvasEl || !imgEl) return;
+
+          const allBgs = (typeof BACKGROUND_SKINS !== 'undefined' && Array.isArray(BACKGROUND_SKINS)) ? BACKGROUND_SKINS : [];
+          const bgId = (profileData && profileData.selectedBackground) || 'bg_classic';
+          const bgSkin = allBgs.find(b => b.id === bgId) || allBgs[0] || {
+            id: 'bg_classic',
+            name: 'Classic Skybox (Default)',
+            emoji: '🌤️',
+            colors: ['#7dd3fc', '#3898d8', '#1e1136'],
+            pattern: 'default_theme',
+            animated: false
+          };
+
+          // Reset background elements
+          canvasEl.style.display = 'none';
+          imgEl.style.display = 'none';
+          imgEl.removeAttribute('src');
+          if (vidEl) {
+            vidEl.style.display = 'none';
+          }
+          cardEl.classList.add('has-equipped-bg');
+
+          // Update Background Loadout tile
+          if (bgName) {
+            bgName.textContent = bgSkin.name || 'Classic Skybox';
+          }
+          if (bgSwatch) {
+            bgSwatch.innerHTML = '';
+            bgSwatch.style.backgroundSize = '';
+            bgSwatch.style.backgroundPosition = '';
+            const c = bgSkin.colors || ['#3898d8', '#7dd3fc', '#1e1136'];
+            bgSwatch.style.background = bgSkin.pattern === 'solid'
+              ? c[0]
+              : `linear-gradient(135deg, ${c[0]} 0%, ${c[1] || c[0]} 55%, ${c[2] || c[1] || c[0]} 100%)`;
+            bgSwatch.textContent = bgSkin.emoji || '🌤️';
+          }
+
+          // 1. Custom Uploaded Picture or Drawn Background
+          const customImgSrc = bgSkin.id === 'bg_custom_image'
+            ? (profileData && profileData.customBackgroundImage)
+            : (bgSkin.id === 'bg_custom_draw' ? (profileData && profileData.customBackgroundDrawing) : null);
+          if (customImgSrc && typeof customImgSrc === 'string') {
+            imgEl.src = customImgSrc;
+            imgEl.style.display = 'block';
+            if (bgSwatch) {
+              bgSwatch.textContent = '';
+              bgSwatch.style.background = `url("${customImgSrc.replace(/"/g, '%22')}") center/cover no-repeat`;
+            }
+            return;
+          }
+
+          // 2. Custom HD Video Background (real trimmed video OR legacy frame loop)
+          if (bgSkin.id === 'bg_custom_video') {
+            const vidObj = profileData && profileData.customBackgroundVideo;
+            if (vidObj && typeof vidObj.videoDataUrl === 'string' && vidObj.videoDataUrl.length > 32 && vidEl) {
+              if (vidObj.poster && bgSwatch) {
+                bgSwatch.textContent = '';
+                bgSwatch.style.background = `url("${vidObj.poster.replace(/"/g, '%22')}") center/cover no-repeat`;
+              }
+              const blobUrl = (typeof this.dataUrlToBlobUrlSafe === 'function')
+                ? this.dataUrlToBlobUrlSafe(vidObj.videoDataUrl)
+                : null;
+              this._publicProfileBgObjUrl = blobUrl || null;
+              vidEl.muted = true;
+              vidEl.playsInline = true;
+              vidEl.loop = true;
+              if (vidObj.poster) vidEl.poster = vidObj.poster;
+              vidEl.src = blobUrl || vidObj.videoDataUrl;
+              vidEl.style.display = 'block';
+
+              const trimStart = Math.max(0, Number(vidObj.startSec) || 0);
+              const trimEnd = Number(vidObj.endSec) || 0;
+              vidEl.onloadedmetadata = () => {
+                if (trimStart > 0) {
+                  try { vidEl.currentTime = trimStart; } catch (_) {}
+                }
+                vidEl.play().catch(() => {});
+              };
+              vidEl.play().catch(() => {});
+
+              this._publicProfileBgTimer = setInterval(() => {
+                const modal = document.getElementById('player-public-profile-modal');
+                if (!modal || !modal.classList.contains('active')) {
+                  this.stopPublicProfileBackgroundLoop();
+                  return;
+                }
+                if (vidEl.readyState >= 2) {
+                  const rawDur = (Number.isFinite(vidEl.duration) && vidEl.duration > 0) ? vidEl.duration : 30;
+                  const maxEnd = (trimEnd > trimStart + 0.1)
+                    ? Math.min(rawDur, trimEnd, trimStart + 30.0)
+                    : Math.min(rawDur, trimStart + 30.0);
+                  if (vidEl.currentTime < trimStart - 0.08 || vidEl.currentTime >= maxEnd - 0.05) {
+                    try { vidEl.currentTime = trimStart; } catch (_) {}
+                  }
+                }
+              }, 100);
+              return;
+            }
+
+            const frames = (vidObj && Array.isArray(vidObj.frames)) ? vidObj.frames.filter(Boolean).slice(0, 60) : [];
+            if (frames.length > 0) {
+              imgEl.src = frames[0];
+              imgEl.style.display = 'block';
+              if (bgSwatch) {
+                bgSwatch.textContent = '';
+                bgSwatch.style.background = `url("${frames[0].replace(/"/g, '%22')}") center/cover no-repeat`;
+              }
+              if (frames.length > 1) {
+                const targetFps = Math.max(8, Math.min(30, Number(vidObj.fps) || 24));
+                let frameIdx = 0;
+                this._publicProfileBgTimer = setInterval(() => {
+                  const modal = document.getElementById('player-public-profile-modal');
+                  if (!modal || !modal.classList.contains('active')) {
+                    this.stopPublicProfileBackgroundLoop();
+                    return;
+                  }
+                  frameIdx = (frameIdx + 1) % frames.length;
+                  imgEl.src = frames[frameIdx];
+                }, Math.round(1000 / targetFps));
+              }
+              return;
+            }
+          }
+
+          // 3. Preset Classic, Solid, Static Pattern & Animated Procedural Backgrounds on Canvas
+          canvasEl.style.display = 'block';
+          const ctx = canvasEl.getContext('2d');
+          if (!ctx) return;
+          const w = canvasEl.width || 512;
+          const h = canvasEl.height || 512;
+
+          if (bgSkin.id === 'bg_classic' || bgSkin.pattern === 'default_theme') {
+            const themeName = (this.settings && this.settings.theme) || 'dark';
+            const grad = ctx.createLinearGradient(0, 0, 0, h);
+            if (themeName === 'light') {
+              grad.addColorStop(0, '#38bdf8');
+              grad.addColorStop(0.55, '#7dd3fc');
+              grad.addColorStop(1, '#bae6fd');
+            } else if (themeName === 'cyber') {
+              grad.addColorStop(0, '#1e1136');
+              grad.addColorStop(0.55, '#3b0764');
+              grad.addColorStop(1, '#0f172a');
+            } else {
+              grad.addColorStop(0, '#0284c7');
+              grad.addColorStop(0.55, '#3898d8');
+              grad.addColorStop(1, '#0f172a');
+            }
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, w, h);
+            return;
+          }
+
+          if (bgSkin.pattern === 'solid' && typeof bgSkin.bgHex === 'number') {
+            const hex = '#' + bgSkin.bgHex.toString(16).padStart(6, '0');
+            ctx.fillStyle = hex;
+            ctx.fillRect(0, 0, w, h);
+            return;
+          }
+
+          if (typeof drawBackgroundPatternToCanvas === 'function') {
+            const startMs = Date.now();
+            drawBackgroundPatternToCanvas(bgSkin, ctx, w, h, 0);
+            if (bgSkin.animated) {
+              this._publicProfileBgTimer = setInterval(() => {
+                const modal = document.getElementById('player-public-profile-modal');
+                if (!modal || !modal.classList.contains('active')) {
+                  this.stopPublicProfileBackgroundLoop();
+                  return;
+                }
+                const elapsedSec = (Date.now() - startMs) / 1000;
+                drawBackgroundPatternToCanvas(bgSkin, ctx, w, h, elapsedSec);
+              }, 60);
+            }
+          } else {
+            const c = bgSkin.colors || ['#3898d8', '#7dd3fc', '#1e1136'];
+            const grad = ctx.createLinearGradient(0, 0, w, h);
+            grad.addColorStop(0, c[0]);
+            grad.addColorStop(0.55, c[1] || c[0]);
+            grad.addColorStop(1, c[2] || c[1] || c[0]);
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, w, h);
+          }
+        }
+
         async openPublicProfileModal(username) {
           const modal = document.getElementById('player-public-profile-modal');
           if (!modal) return;
 
           const cleanName = String(username || '').trim();
+          if (!cleanName) return;
+          const reqId = (this._publicProfileReqId = (this._publicProfileReqId || 0) + 1);
+          this.stopPublicProfileBackgroundLoop();
+
+          // Clear previous player's backdrop immediately while fetching
+          const prevImg = document.getElementById('public-profile-bg-img');
+          const prevCanvas = document.getElementById('public-profile-bg-canvas');
+          const cardEl = document.getElementById('public-profile-card');
+          if (prevImg) { prevImg.style.display = 'none'; prevImg.removeAttribute('src'); }
+          if (prevCanvas) { prevCanvas.style.display = 'none'; }
+          if (cardEl) { cardEl.classList.remove('has-equipped-bg'); }
+
           modal.style.display = 'flex';
           modal.classList.add('active');
 
@@ -1903,7 +2384,10 @@ class FlappyBirdUIAndProgression {
             if (res && res.profile) profileData = res.profile;
           } catch (_) {}
 
+          if (this._publicProfileReqId !== reqId) return;
+
           if (!profileData) {
+            const isSelf = Boolean(this.currentUser && this.currentUser.username && this.currentUser.username.toLowerCase() === cleanName.toLowerCase());
             const easyEntry = (this.leaderboards.easy || []).find(e => e.username.toLowerCase() === cleanName.toLowerCase());
             const medEntry = (this.leaderboards.medium || []).find(e => e.username.toLowerCase() === cleanName.toLowerCase());
             const hardEntry = (this.leaderboards.hard || []).find(e => e.username.toLowerCase() === cleanName.toLowerCase());
@@ -1922,14 +2406,20 @@ class FlappyBirdUIAndProgression {
                 hard: hardEntry ? hardEntry.score : 0,
                 extreme: extremeEntry ? extremeEntry.score : 0
               },
-              selectedSkin: (easyEntry && easyEntry.skin) || (cleanName.toLowerCase() === 'medonut' ? 'sakura' : 'classic'),
-              selectedPipeSkin: (cleanName.toLowerCase() === 'medonut' ? 'glacier_pipe' : 'classic_pipe'),
-              avatarSkinId: (cleanName.toLowerCase() === 'medonut' ? 'sakura' : 'classic'),
+              selectedSkin: isSelf ? (this.selectedSkinId || 'classic') : ((easyEntry && easyEntry.skin) || (cleanName.toLowerCase() === 'medonut' ? 'sakura' : 'classic')),
+              selectedPipeSkin: isSelf ? (this.selectedPipeSkinId || 'classic_pipe') : (cleanName.toLowerCase() === 'medonut' ? 'glacier_pipe' : 'classic_pipe'),
+              selectedBackground: isSelf ? (this.selectedBackgroundId || 'bg_classic') : 'bg_classic',
+              customBackgroundImage: isSelf ? ((this.currentUser && this.currentUser.customBackgroundImage) || this._localCustomImageDataUrl || null) : null,
+              customBackgroundDrawing: isSelf ? ((this.currentUser && this.currentUser.customBackgroundDrawing) || this._localCustomDrawingDataUrl || null) : null,
+              customBackgroundVideo: isSelf ? ((this.currentUser && this.currentUser.customBackgroundVideo) || this._localCustomVideoObj || null) : null,
+              avatarSkinId: isSelf ? (this.avatarSkinId || this.selectedSkinId || 'classic') : (cleanName.toLowerCase() === 'medonut' ? 'sakura' : 'classic'),
               createdAt: Date.now() - 86400000 * 14,
               totalRuns: (easyEntry ? 1 : 0) + (medEntry ? 1 : 0) + (hardEntry ? 1 : 0) + (extremeEntry ? 1 : 0),
               ranks: { easy: easyRank, medium: medRank, hard: hardRank, extreme: extremeRank }
             };
           }
+
+          this.applyPublicProfileBackground(profileData);
 
           const avatarSkin = BIRD_SKINS.find(s => s.id === (profileData.avatarSkinId || profileData.selectedSkin)) || BIRD_SKINS[0];
           const avatarEl = document.getElementById('public-profile-avatar');
@@ -2086,6 +2576,7 @@ class FlappyBirdUIAndProgression {
         }
 
         closePublicProfileModal() {
+          this.stopPublicProfileBackgroundLoop();
           const modal = document.getElementById('player-public-profile-modal');
           if (modal) {
             modal.style.display = 'none';
@@ -3515,6 +4006,12 @@ class FlappyBirdUIAndProgression {
             ? `<button type="button" class="btn-spotlight-avatar ${isAvatar ? 'is-active' : ''}" id="btn-spotlight-set-avatar" title="Set ${item.name} preview as your profile picture">🖼️ ${isAvatar ? 'Current Profile Picture ✓' : 'Set as Profile Picture'}</button>`
             : '';
 
+          const isCustomMediaBg = isBg && (item.id === 'bg_custom_draw' || item.id === 'bg_custom_image' || item.id === 'bg_custom_video');
+          const hideSceneryOn = Boolean(this.settings && this.settings.hideCustomBgScenery);
+          const sceneryToggleBtnHtml = isCustomMediaBg
+            ? `<button type="button" class="bg-scenery-toggle-btn ${hideSceneryOn ? 'active' : ''}" id="btn-bg-toggle-clean-scenery" aria-pressed="${hideSceneryOn ? 'true' : 'false'}" title="Remove 3D clouds, sun, hills, and terrain so you can see 100% of your custom background">${hideSceneryOn ? '✨ Clouds & Terrain: HIDDEN' : '☁️🏔️ Hide Clouds & Terrain: OFF'}</button>`
+            : '';
+
           let customMediaHtml = '';
           if (isBg && item.id === 'bg_custom_draw') {
             if (unlocked && this.authToken && this.currentUser) {
@@ -3525,10 +4022,11 @@ class FlappyBirdUIAndProgression {
                 : '';
               customMediaHtml = `
                 <div class="bg-upload-panel">
-                  <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <button type="button" class="bg-upload-btn" id="btn-bg-draw-studio-open">
                       🎨 ${hasDraw ? 'Edit Your Drawn Background' : 'Open Drawing Studio'}
                     </button>
+                    ${sceneryToggleBtnHtml}
                   </div>
                   <span class="bg-upload-status" id="bg-draw-status-text">
                     ${hasDraw ? '✅ Custom Drawing Saved & Ready' : 'Paint with Brush, Neon Glow, Spray, Fill, Shapes & Symmetry!'}
@@ -3540,6 +4038,7 @@ class FlappyBirdUIAndProgression {
               customMediaHtml = `
                 <div class="bg-upload-panel">
                   <span class="bg-upload-status">🔒 ${unlocked ? 'Log in to paint and save your custom 3D background.' : 'Unlock in the 250 🪙 Case (1.0%) or 500 🪙 Case (2.5%) in Duel Coins Shop!'}</span>
+                  ${sceneryToggleBtnHtml}
                 </div>
               `;
             }
@@ -3548,22 +4047,34 @@ class FlappyBirdUIAndProgression {
             if (unlocked && this.authToken && this.currentUser) {
               const hasImg = Boolean(this.currentUser.customBackgroundImage);
               const vidObj = this.currentUser.customBackgroundVideo;
+              const hasRealVideo = Boolean(vidObj && vidObj.videoDataUrl);
               const frames = (vidObj && Array.isArray(vidObj.frames)) ? vidObj.frames : [];
-              const thumbsHtml = isVideo && frames.length > 0
-                ? `<div class="bg-video-frames-strip">${frames.map((src, i) => `<img class="bg-frame-thumb" src="${src}" alt="Frame ${i + 1}" />`).join('')}</div>`
-                : (!isVideo && hasImg ? `<img class="bg-frame-thumb" style="width:46px;height:28px;" src="${this.currentUser.customBackgroundImage}" alt="Uploaded Picture" />` : '');
+              const clipSec = hasRealVideo
+                ? Number(vidObj.clipDurationSec || ((Number(vidObj.endSec) || 0) - (Number(vidObj.startSec) || 0)) || 0).toFixed(1)
+                : '';
+              const dimText = (hasRealVideo && vidObj.width && vidObj.height) ? ` · ${vidObj.width}×${vidObj.height}` : '';
+              const thumbsHtml = isVideo
+                ? (hasRealVideo && vidObj.poster
+                  ? `<img class="bg-frame-thumb" style="width:58px;height:34px;object-fit:cover;" src="${vidObj.poster}" alt="HD Video Thumbnail" />`
+                  : (frames.length > 0
+                    ? `<div class="bg-video-frames-strip">${frames.slice(0, 12).map((src, i) => `<img class="bg-frame-thumb" src="${src}" alt="Frame ${i + 1}" />`).join('')}</div>`
+                    : ''))
+                : (hasImg ? `<img class="bg-frame-thumb" style="width:58px;height:34px;object-fit:cover;" src="${this.currentUser.customBackgroundImage}" alt="Uploaded Picture" />` : '');
               customMediaHtml = `
                 <div class="bg-upload-panel">
-                  <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <button type="button" class="bg-upload-btn" id="btn-bg-upload-trigger">
-                      ${isVideo ? '🎬 Upload Video (30 FPS Smooth Loop)' : '🖼️ Upload Custom Picture'}
+                      ${isVideo ? '🎬 Upload & Trim HD Video (Max 30s)' : '🖼️ Upload HD Picture (1080p)'}
                     </button>
                     <input type="file" id="input-bg-upload-file" accept="${isVideo ? 'video/*' : 'image/*'}" style="display:none;" />
+                    ${sceneryToggleBtnHtml}
                   </div>
                   <span class="bg-upload-status" id="bg-upload-status-text">
                     ${isVideo
-                      ? (frames.length > 0 ? `✅ ${frames.length}-Frame 30 FPS Loop Ready` : 'Pick MP4/WebM — sampled at smooth 30 FPS (up to 60 frames)')
-                      : (hasImg ? '✅ Custom Picture Uploaded' : 'Pick PNG/JPG/WebP from your device')}
+                      ? (hasRealVideo
+                        ? `✅ HD Video Loop Ready (${clipSec}s${dimText})`
+                        : (frames.length > 0 ? `✅ ${frames.length}-Frame Loop Ready (Re-upload for HD up to 30s!)` : 'Pick MP4/WebM — trim any part up to 30s in crisp HD!'))
+                      : (hasImg ? '✅ Full HD Custom Picture Ready' : 'Pick PNG/JPG/WebP — saved in crisp Full HD (up to 1080p)')}
                   </span>
                   ${thumbsHtml}
                 </div>
@@ -3572,6 +4083,7 @@ class FlappyBirdUIAndProgression {
               customMediaHtml = `
                 <div class="bg-upload-panel">
                   <span class="bg-upload-status">🔒 ${unlocked ? 'Log in to upload your custom background media.' : `Unlock via the 1000 🪙 Case (${isVideo ? '0.1%' : '1.0%'}) in Duel Coins Shop to upload!`}</span>
+                  ${sceneryToggleBtnHtml}
                 </div>
               `;
             }
@@ -3630,6 +4142,16 @@ class FlappyBirdUIAndProgression {
                 const file = e.target.files && e.target.files[0];
                 if (file) {
                   this.uploadCustomBackgroundMedia(item.id === 'bg_custom_video' ? 'video' : 'image', file);
+                }
+              });
+            }
+            const cleanSceneryBtn = spotEl.querySelector('#btn-bg-toggle-clean-scenery');
+            if (cleanSceneryBtn) {
+              cleanSceneryBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const nextVal = !Boolean(this.settings && this.settings.hideCustomBgScenery);
+                if (typeof this.setHideCustomBgScenery === 'function') {
+                  this.setHideCustomBgScenery(nextVal, true);
                 }
               });
             }
@@ -3735,6 +4257,9 @@ class FlappyBirdUIAndProgression {
           } else if (isGranted) {
             ownerTag.className = 'ownership-pill granted';
             ownerTag.textContent = '🎁 GRANTED';
+          } else if (unlocked && this.hasActivePirateToken() && typeof this.isCosmeticUnlockedWithoutPiratePass === 'function' && !this.isCosmeticUnlockedWithoutPiratePass(item)) {
+            ownerTag.className = 'ownership-pill pirate-pass';
+            ownerTag.textContent = '🏴‍☠️ PIRATE PASS';
           } else if (unlocked) {
             ownerTag.className = 'ownership-pill owned';
             ownerTag.textContent = '✅ OWNED';
@@ -4464,8 +4989,9 @@ class FlappyBirdUIAndProgression {
               const img = new Image();
               img.onerror = () => reject(new Error('Invalid or unsupported image file.'));
               img.onload = () => {
-                const maxW = 1280;
-                const maxH = 720;
+                // Crisp Full HD 1080p maximum resolution with high-quality bicubic scaling
+                const maxW = 1920;
+                const maxH = 1080;
                 const scale = Math.min(1, maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
                 const w = Math.max(2, Math.round(img.width * scale));
                 const h = Math.max(2, Math.round(img.height * scale));
@@ -4473,11 +4999,22 @@ class FlappyBirdUIAndProgression {
                 canvas.width = w;
                 canvas.height = h;
                 const ctx = canvas.getContext('2d');
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
                 ctx.drawImage(img, 0, 0, w, h);
-                let out = canvas.toDataURL('image/jpeg', 0.82);
-                if (out.length > 650000) {
-                  out = canvas.toDataURL('image/jpeg', 0.62);
-                }
+
+                const encodeAt = (q) => {
+                  let u = canvas.toDataURL('image/webp', q);
+                  if (!u || !u.startsWith('data:image/webp')) {
+                    u = canvas.toDataURL('image/jpeg', q);
+                  }
+                  return u;
+                };
+
+                let out = encodeAt(0.94);
+                if (out.length > 2800000) out = encodeAt(0.88);
+                if (out.length > 3600000) out = encodeAt(0.82);
+                if (out.length > 4400000) out = encodeAt(0.75);
                 resolve(out);
               };
               img.src = reader.result;
@@ -4486,7 +5023,63 @@ class FlappyBirdUIAndProgression {
           });
         }
 
-        async extract15FramesFromVideoFile(file, onProgress = null) {
+        formatVideoTrimTime(sec) {
+          const s = Math.max(0, Number(sec) || 0);
+          const mins = Math.floor(s / 60);
+          const rem = (s - mins * 60).toFixed(1).padStart(4, '0');
+          return `${mins}:${rem}`;
+        }
+
+        readBlobAsDataUrl(blob) {
+          return new Promise((resolve, reject) => {
+            const r = new FileReader();
+            r.onerror = () => reject(new Error('Could not read video data.'));
+            r.onload = () => resolve(String(r.result || ''));
+            r.readAsDataURL(blob);
+          });
+        }
+
+        captureVideoPosterAt(videoEl, targetSec) {
+          return new Promise((resolve) => {
+            const doCapture = () => {
+              try {
+                const vw = Math.max(2, videoEl.videoWidth || 1280);
+                const vh = Math.max(2, videoEl.videoHeight || 720);
+                const scale = Math.min(1, 1280 / vw, 720 / vh);
+                const c = document.createElement('canvas');
+                c.width = Math.max(2, Math.round(vw * scale));
+                c.height = Math.max(2, Math.round(vh * scale));
+                const ctx = c.getContext('2d');
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+                let out = c.toDataURL('image/webp', 0.88);
+                if (!out || !out.startsWith('data:image/webp')) {
+                  out = c.toDataURL('image/jpeg', 0.88);
+                }
+                resolve(out);
+              } catch (_) {
+                resolve(null);
+              }
+            };
+            let finished = false;
+            const onSeeked = () => {
+              if (finished) return;
+              finished = true;
+              clearTimeout(timer);
+              doCapture();
+            };
+            const timer = setTimeout(onSeeked, 800);
+            videoEl.addEventListener('seeked', onSeeked, { once: true });
+            try {
+              videoEl.currentTime = Math.max(0, Math.min((videoEl.duration || 1) - 0.02, targetSec));
+            } catch (_) {
+              onSeeked();
+            }
+          });
+        }
+
+        async reencodeTrimmedVideoHD(file, startSec, endSec, onProgress = null, abortSignal = null) {
           const objUrl = URL.createObjectURL(file);
           const video = document.createElement('video');
           video.muted = true;
@@ -4496,58 +5089,536 @@ class FlappyBirdUIAndProgression {
 
           try {
             await new Promise((resolve, reject) => {
-              const timer = setTimeout(() => reject(new Error('Timed out loading video metadata.')), 12000);
+              const timer = setTimeout(() => reject(new Error('Timed out loading video.')), 15000);
               video.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
               video.onerror = () => { clearTimeout(timer); reject(new Error('Unsupported video format. Try MP4 or WebM.')); };
             });
 
-            const vw = Math.max(2, video.videoWidth || 480);
-            const vh = Math.max(2, video.videoHeight || 270);
-            const scale = Math.min(1, 480 / vw, 270 / vh);
-            const tw = Math.max(2, Math.round(vw * scale));
-            const th = Math.max(2, Math.round(vh * scale));
+            if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+              throw new Error('Your browser does not support video compression. Please choose an MP4/WebM file under 8.5 MB.');
+            }
+
+            const clipDur = Math.max(0.25, Math.min(30, endSec - startSec));
+            const vw = Math.max(2, video.videoWidth || 1280);
+            const vh = Math.max(2, video.videoHeight || 720);
+            // Full 1080p for clips <= 12s, crisp 720p HD for 12s-30s clips
+            const maxW = clipDur <= 12 ? 1920 : 1280;
+            const maxH = clipDur <= 12 ? 1080 : 720;
+            const scale = Math.min(1, maxW / vw, maxH / vh);
+            const tw = Math.max(2, Math.round((vw * scale) / 2) * 2);
+            const th = Math.max(2, Math.round((vh * scale) / 2) * 2);
+
             const canvas = document.createElement('canvas');
             canvas.width = tw;
             canvas.height = th;
             const ctx = canvas.getContext('2d');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
 
-            const rawDur = Number(video.duration);
-            const duration = (Number.isFinite(rawDur) && rawDur > 0.1) ? rawDur : 2.0;
-            // Smooth 30 FPS capture (up to 60 frames = 2.0s at 30 FPS)
-            const targetClipSec = Math.min(duration, 2.0);
-            const FRAME_COUNT = Math.max(15, Math.min(60, Math.round(targetClipSec * 30)));
-            const frames = [];
+            const mimeCandidates = [
+              'video/webm;codecs=vp9',
+              'video/webm;codecs=vp8',
+              'video/mp4',
+              'video/webm'
+            ];
+            const chosenMime = mimeCandidates.find(m => MediaRecorder.isTypeSupported(m)) || '';
+            // Target crisp high bitrate that always fits cleanly under ~8.2 MB
+            const targetBps = Math.max(1000000, Math.min(5000000, Math.floor((7800000 * 8) / clipDur)));
+            const stream = canvas.captureStream(30);
+            const recorderOpts = { videoBitsPerSecond: targetBps };
+            if (chosenMime) recorderOpts.mimeType = chosenMime;
+            const recorder = new MediaRecorder(stream, recorderOpts);
 
-            for (let i = 0; i < FRAME_COUNT; i++) {
-              const t = Math.min(Math.max(0.005, duration - 0.02), (i / 30));
-              await new Promise((resolve) => {
-                let done = false;
-                const finish = () => {
-                  if (done) return;
-                  done = true;
-                  video.removeEventListener('seeked', finish);
-                  resolve();
-                };
-                const timer = setTimeout(finish, 900);
-                video.addEventListener('seeked', () => {
-                  clearTimeout(timer);
+            const chunks = [];
+            recorder.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+            };
+
+            // Seek to startSec before recording
+            await new Promise((resolve) => {
+              const tmr = setTimeout(resolve, 1000);
+              video.addEventListener('seeked', () => { clearTimeout(tmr); resolve(); }, { once: true });
+              try { video.currentTime = startSec; } catch (_) { clearTimeout(tmr); resolve(); }
+            });
+            ctx.drawImage(video, 0, 0, tw, th);
+
+            const stoppedPromise = new Promise((resolve, reject) => {
+              recorder.onstop = () => resolve();
+              recorder.onerror = (e) => reject(new Error((e && e.error && e.error.message) || 'Video encoding failed.'));
+            });
+
+            recorder.start(250);
+            await video.play();
+
+            await new Promise((resolve, reject) => {
+              let rafId = null;
+              let done = false;
+              const startWall = performance.now();
+              const finish = (err = null) => {
+                if (done) return;
+                done = true;
+                if (rafId) cancelAnimationFrame(rafId);
+                try { video.pause(); } catch (_) {}
+                try { if (recorder.state !== 'inactive') recorder.stop(); } catch (_) {}
+                if (err) reject(err);
+                else resolve();
+              };
+              const tick = () => {
+                if (done) return;
+                if (abortSignal && abortSignal.aborted) {
+                  finish(new Error('Encoding cancelled.'));
+                  return;
+                }
+                if (video.readyState >= 2) {
+                  ctx.drawImage(video, 0, 0, tw, th);
+                }
+                const curRel = Math.max(0, (video.currentTime || startSec) - startSec);
+                const pct = Math.min(1, curRel / clipDur);
+                if (onProgress) onProgress(pct, curRel, clipDur);
+
+                if (video.ended || video.currentTime >= endSec - 0.03 || (performance.now() - startWall) > (clipDur + 4) * 1000) {
                   finish();
-                }, { once: true });
-                try { video.currentTime = t; } catch (_) { clearTimeout(timer); finish(); }
-              });
-              ctx.drawImage(video, 0, 0, tw, th);
-              let frameUrl = canvas.toDataURL('image/webp', 0.68);
-              if (!frameUrl || !frameUrl.startsWith('data:image/webp')) {
-                frameUrl = canvas.toDataURL('image/jpeg', 0.68);
-              }
-              frames.push(frameUrl);
-              if (onProgress) onProgress(i + 1, FRAME_COUNT);
+                  return;
+                }
+                rafId = requestAnimationFrame(tick);
+              };
+              rafId = requestAnimationFrame(tick);
+            });
+
+            await stoppedPromise;
+            if (abortSignal && abortSignal.aborted) {
+              throw new Error('Encoding cancelled.');
             }
-            return frames.slice(0, FRAME_COUNT);
+            const outBlob = new Blob(chunks, { type: (chosenMime || 'video/webm').split(';')[0] });
+            const videoDataUrl = await this.readBlobAsDataUrl(outBlob);
+            return { videoDataUrl, width: tw, height: th, clipDur };
           } finally {
             try { video.pause(); } catch (_) {}
             try { video.removeAttribute('src'); video.load(); } catch (_) {}
             try { URL.revokeObjectURL(objUrl); } catch (_) {}
+          }
+        }
+
+        closeVideoTrimmerModal() {
+          const st = this._videoTrimState;
+          if (st) {
+            if (st.abortController) {
+              try { st.abortController.aborted = true; } catch (_) {}
+            }
+            if (st.previewRaf) {
+              cancelAnimationFrame(st.previewRaf);
+              st.previewRaf = null;
+            }
+            if (st.videoEl) {
+              try { st.videoEl.pause(); } catch (_) {}
+              try { st.videoEl.removeAttribute('src'); st.videoEl.load(); } catch (_) {}
+            }
+            if (st.objUrl) {
+              try { URL.revokeObjectURL(st.objUrl); } catch (_) {}
+            }
+            this._videoTrimState = null;
+          }
+          const modal = document.getElementById('bg-video-trim-modal');
+          if (modal) {
+            modal.style.display = 'none';
+            modal.classList.remove('active');
+          }
+        }
+
+        async openVideoTrimmerModal(file) {
+          const modal = document.getElementById('bg-video-trim-modal');
+          const videoEl = document.getElementById('bg-trim-preview-video');
+          if (!modal || !videoEl) return;
+
+          this.closeVideoTrimmerModal();
+
+          const metaEl = document.getElementById('video-trim-meta');
+          const badgeEl = document.getElementById('video-trim-preview-badge');
+          const durPillEl = document.getElementById('video-trim-duration-pill');
+          const filmstripEl = document.getElementById('video-trim-filmstrip');
+          const dimLeftEl = document.getElementById('video-trim-dim-left');
+          const dimRightEl = document.getElementById('video-trim-dim-right');
+          const selEl = document.getElementById('video-trim-selection');
+          const playheadEl = document.getElementById('video-trim-playhead');
+          const timelineEl = document.getElementById('video-trim-timeline-wrap');
+          const startSlider = document.getElementById('bg-trim-start-slider');
+          const endSlider = document.getElementById('bg-trim-end-slider');
+          const startLabel = document.getElementById('video-trim-start-label');
+          const endLabel = document.getElementById('video-trim-end-label');
+          const playPauseBtn = document.getElementById('btn-trim-play-pause');
+          const jumpStartBtn = document.getElementById('btn-trim-jump-start');
+          const selectMaxBtn = document.getElementById('btn-trim-select-max');
+          const progressWrap = document.getElementById('video-trim-progress-wrap');
+          const progressBar = document.getElementById('video-trim-progress-bar');
+          const statusEl = document.getElementById('video-trim-status');
+          const applyBtn = document.getElementById('btn-video-trim-apply');
+          const cancelBtn = document.getElementById('btn-video-trim-cancel');
+          const closeBtn = document.getElementById('btn-video-trim-close');
+
+          const objUrl = URL.createObjectURL(file);
+          const MAX_CLIP_SEC = 30.0;
+          const MIN_CLIP_SEC = 0.5;
+
+          const st = {
+            file,
+            objUrl,
+            videoEl,
+            duration: 10,
+            startSec: 0,
+            endSec: 10,
+            busy: false,
+            abortController: { aborted: false },
+            previewRaf: null
+          };
+          this._videoTrimState = st;
+
+          if (filmstripEl) filmstripEl.innerHTML = '';
+          if (progressWrap) progressWrap.style.display = 'none';
+          if (progressBar) progressBar.style.width = '0%';
+          if (applyBtn) { applyBtn.disabled = true; applyBtn.textContent = '⏳ Loading video...'; }
+          if (statusEl) statusEl.textContent = 'Loading HD video preview...';
+
+          modal.style.display = 'flex';
+          modal.classList.add('active');
+
+          videoEl.muted = true;
+          videoEl.playsInline = true;
+          videoEl.src = objUrl;
+
+          try {
+            await new Promise((resolve, reject) => {
+              const tmr = setTimeout(() => reject(new Error('Timed out loading video metadata.')), 15000);
+              videoEl.onloadedmetadata = () => { clearTimeout(tmr); resolve(); };
+              videoEl.onerror = () => { clearTimeout(tmr); reject(new Error('Unsupported video format. Please pick an MP4 or WebM video.')); };
+            });
+          } catch (err) {
+            this.closeVideoTrimmerModal();
+            this.showLockerToast(`❌ ${err.message}`, true);
+            return;
+          }
+          if (this._videoTrimState !== st) return;
+
+          const rawDur = Number(videoEl.duration);
+          const duration = (Number.isFinite(rawDur) && rawDur > 0.2) ? rawDur : 5.0;
+          const minClip = Math.min(MIN_CLIP_SEC, duration);
+          st.duration = duration;
+          st.startSec = 0;
+          st.endSec = Math.min(duration, MAX_CLIP_SEC);
+
+          const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+          const vw = videoEl.videoWidth || 1280;
+          const vh = videoEl.videoHeight || 720;
+          const isFastPass = (
+            file.size <= 8.8 * 1024 * 1024 &&
+            /^video\/(mp4|webm|ogg)$/i.test(file.type || '')
+          );
+          if (metaEl) {
+            metaEl.textContent = `${vw}×${vh} · ${this.formatVideoTrimTime(duration)} total · ${sizeMb} MB${duration > MAX_CLIP_SEC ? ' · Drag timeline or sliders to pick any 30s section!' : ' · Drag handles if you want only part of the video!'}`;
+          }
+          if (startSlider && endSlider) {
+            startSlider.min = '0';
+            startSlider.max = String(duration);
+            startSlider.step = '0.1';
+            endSlider.min = '0';
+            endSlider.max = String(duration);
+            endSlider.step = '0.1';
+          }
+          if (selectMaxBtn) {
+            selectMaxBtn.textContent = duration <= MAX_CLIP_SEC ? '↔️ Use Full Video' : '↔️ Reset to First 30s';
+          }
+          if (applyBtn) {
+            applyBtn.disabled = false;
+            applyBtn.textContent = '🚀 Apply HD Video Background';
+          }
+          if (statusEl) {
+            statusEl.textContent = isFastPass
+              ? '⚡ Instant Full-Quality Mode ready (zero re-encoding quality loss)!'
+              : '🎬 Large video detected — will trim & encode your selected section in crisp HD!';
+          }
+
+          const syncTrimUI = (seekTo = null) => {
+            const clipLen = Math.max(0, st.endSec - st.startSec);
+            const leftPct = (st.startSec / duration) * 100;
+            const rightPct = (st.endSec / duration) * 100;
+            if (dimLeftEl) dimLeftEl.style.width = `${leftPct}%`;
+            if (dimRightEl) dimRightEl.style.width = `${Math.max(0, 100 - rightPct)}%`;
+            if (selEl) {
+              selEl.style.left = `${leftPct}%`;
+              selEl.style.width = `${Math.max(1, rightPct - leftPct)}%`;
+            }
+            if (startSlider) startSlider.value = st.startSec.toFixed(1);
+            if (endSlider) endSlider.value = st.endSec.toFixed(1);
+            if (startLabel) startLabel.textContent = this.formatVideoTrimTime(st.startSec);
+            if (endLabel) endLabel.textContent = this.formatVideoTrimTime(st.endSec);
+            if (durPillEl) durPillEl.textContent = `Selected: ${clipLen.toFixed(1)}s / 30.0s max`;
+            if (badgeEl) {
+              badgeEl.textContent = `▶️ ${this.formatVideoTrimTime(st.startSec)} → ${this.formatVideoTrimTime(st.endSec)} (${clipLen.toFixed(1)}s / 30s max)`;
+            }
+            if (typeof seekTo === 'number' && Number.isFinite(seekTo)) {
+              try { videoEl.currentTime = Math.max(0, Math.min(duration - 0.02, seekTo)); } catch (_) {}
+            }
+          };
+
+          const setStartSec = (val) => {
+            let ns = Math.max(0, Math.min(duration - minClip, Number(val) || 0));
+            let ne = st.endSec;
+            if (ne < ns + minClip) ne = Math.min(duration, ns + minClip);
+            if (ne - ns > MAX_CLIP_SEC) ne = Math.min(duration, ns + MAX_CLIP_SEC);
+            st.startSec = ns;
+            st.endSec = ne;
+            syncTrimUI(ns);
+          };
+
+          const setEndSec = (val) => {
+            let ne = Math.max(minClip, Math.min(duration, Number(val) || duration));
+            let ns = st.startSec;
+            if (ns > ne - minClip) ns = Math.max(0, ne - minClip);
+            if (ne - ns > MAX_CLIP_SEC) ns = Math.max(0, ne - MAX_CLIP_SEC);
+            st.startSec = ns;
+            st.endSec = ne;
+            syncTrimUI(Math.max(ns, ne - 0.5));
+          };
+
+          syncTrimUI(0);
+
+          // Generate 8-frame visual filmstrip asynchronously without blocking preview playback
+          (async () => {
+            const stripUrl = URL.createObjectURL(file);
+            const stripVid = document.createElement('video');
+            stripVid.muted = true;
+            stripVid.playsInline = true;
+            stripVid.preload = 'auto';
+            stripVid.src = stripUrl;
+            try {
+              await new Promise((res, rej) => {
+                const t = setTimeout(() => rej(new Error('timeout')), 8000);
+                stripVid.onloadedmetadata = () => { clearTimeout(t); res(); };
+                stripVid.onerror = () => { clearTimeout(t); rej(new Error('err')); };
+              });
+              const thumbCount = 8;
+              const tc = document.createElement('canvas');
+              tc.width = 160;
+              tc.height = 90;
+              const tctx = tc.getContext('2d');
+              for (let i = 0; i < thumbCount; i++) {
+                if (this._videoTrimState !== st) break;
+                const ts = Math.min(duration - 0.05, ((i + 0.5) / thumbCount) * duration);
+                await new Promise((res) => {
+                  const tm = setTimeout(res, 600);
+                  stripVid.addEventListener('seeked', () => { clearTimeout(tm); res(); }, { once: true });
+                  try { stripVid.currentTime = Math.max(0, ts); } catch (_) { clearTimeout(tm); res(); }
+                });
+                if (this._videoTrimState !== st) break;
+                tctx.drawImage(stripVid, 0, 0, 160, 90);
+                const img = document.createElement('img');
+                img.src = tc.toDataURL('image/jpeg', 0.65);
+                img.alt = '';
+                if (filmstripEl) filmstripEl.appendChild(img);
+              }
+            } catch (_) {
+            } finally {
+              try { stripVid.removeAttribute('src'); stripVid.load(); } catch (_) {}
+              try { URL.revokeObjectURL(stripUrl); } catch (_) {}
+            }
+          })();
+
+          // Start looping preview between [startSec, endSec]
+          try { await videoEl.play(); } catch (_) {}
+          if (playPauseBtn) playPauseBtn.textContent = videoEl.paused ? '▶️ Play' : '⏸️ Pause';
+
+          const previewLoop = () => {
+            if (this._videoTrimState !== st) return;
+            if (!st.busy) {
+              if (videoEl.currentTime < st.startSec - 0.05 || videoEl.currentTime >= st.endSec - 0.03) {
+                try { videoEl.currentTime = st.startSec; } catch (_) {}
+              }
+              if (playheadEl && duration > 0) {
+                const pct = Math.max(0, Math.min(100, (videoEl.currentTime / duration) * 100));
+                playheadEl.style.left = `${pct}%`;
+              }
+            }
+            st.previewRaf = requestAnimationFrame(previewLoop);
+          };
+          st.previewRaf = requestAnimationFrame(previewLoop);
+
+          // Bind controls cleanly (use onclick/oninput to avoid duplicate bindings across re-opens)
+          if (startSlider) startSlider.oninput = (e) => { if (!st.busy) setStartSec(parseFloat(e.target.value)); };
+          if (endSlider) endSlider.oninput = (e) => { if (!st.busy) setEndSec(parseFloat(e.target.value)); };
+
+          // Drag timeline directly to slide the selection window or drag either edge handle
+          if (timelineEl) {
+            timelineEl.onpointerdown = (ev) => {
+              if (st.busy) return;
+              ev.preventDefault();
+              const rect = timelineEl.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const clickRatio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+              const clickTime = clickRatio * duration;
+              const edgeTol = Math.max(0.4, duration * 0.035);
+              let dragMode = 'window';
+              if (Math.abs(clickTime - st.startSec) <= edgeTol) dragMode = 'left';
+              else if (Math.abs(clickTime - st.endSec) <= edgeTol) dragMode = 'right';
+              const initStart = st.startSec;
+              const initEnd = st.endSec;
+              const windowLen = initEnd - initStart;
+              const dragOffset = clickTime - initStart;
+
+              const onMove = (mv) => {
+                if (this._videoTrimState !== st || st.busy) return;
+                const r = Math.max(0, Math.min(1, (mv.clientX - rect.left) / rect.width));
+                const t = r * duration;
+                if (dragMode === 'left') {
+                  setStartSec(t);
+                } else if (dragMode === 'right') {
+                  setEndSec(t);
+                } else {
+                  const newStart = Math.max(0, Math.min(duration - windowLen, t - dragOffset));
+                  st.startSec = newStart;
+                  st.endSec = Math.min(duration, newStart + windowLen);
+                  syncTrimUI(newStart);
+                }
+              };
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+              };
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+              if (dragMode === 'window' && (clickTime < st.startSec || clickTime > st.endSec)) {
+                const centeredStart = Math.max(0, Math.min(duration - windowLen, clickTime - windowLen * 0.5));
+                st.startSec = centeredStart;
+                st.endSec = Math.min(duration, centeredStart + windowLen);
+                syncTrimUI(centeredStart);
+              }
+            };
+          }
+
+          if (playPauseBtn) {
+            playPauseBtn.onclick = (e) => {
+              e.stopPropagation();
+              if (st.busy) return;
+              if (videoEl.paused) {
+                if (videoEl.currentTime < st.startSec || videoEl.currentTime >= st.endSec) {
+                  videoEl.currentTime = st.startSec;
+                }
+                videoEl.play().catch(() => {});
+                playPauseBtn.textContent = '⏸️ Pause';
+              } else {
+                videoEl.pause();
+                playPauseBtn.textContent = '▶️ Play';
+              }
+            };
+          }
+          if (jumpStartBtn) {
+            jumpStartBtn.onclick = (e) => {
+              e.stopPropagation();
+              if (st.busy) return;
+              try { videoEl.currentTime = st.startSec; } catch (_) {}
+            };
+          }
+          if (selectMaxBtn) {
+            selectMaxBtn.onclick = (e) => {
+              e.stopPropagation();
+              if (st.busy) return;
+              st.startSec = 0;
+              st.endSec = Math.min(duration, MAX_CLIP_SEC);
+              syncTrimUI(0);
+            };
+          }
+          if (closeBtn) closeBtn.onclick = (e) => { e.stopPropagation(); this.closeVideoTrimmerModal(); };
+          if (cancelBtn) cancelBtn.onclick = (e) => { e.stopPropagation(); this.closeVideoTrimmerModal(); };
+          modal.onclick = (e) => { if (e.target === modal && !st.busy) this.closeVideoTrimmerModal(); };
+
+          if (applyBtn) {
+            applyBtn.onclick = async (e) => {
+              e.stopPropagation();
+              if (st.busy) return;
+              st.busy = true;
+              st.abortController = { aborted: false };
+              applyBtn.disabled = true;
+              applyBtn.textContent = '⏳ Preparing HD Video...';
+              if (progressWrap) progressWrap.style.display = 'block';
+              if (progressBar) progressBar.style.width = '8%';
+
+              const spotStatusEl = document.getElementById('bg-upload-status-text');
+              try {
+                try { videoEl.pause(); } catch (_) {}
+                if (statusEl) statusEl.textContent = '📸 Capturing HD thumbnail...';
+                const poster = await this.captureVideoPosterAt(videoEl, st.startSec);
+                if (this._videoTrimState !== st || st.abortController.aborted) return;
+
+                let payloadVideoDataUrl = '';
+                let outStartSec = st.startSec;
+                let outEndSec = st.endSec;
+                let outWidth = vw;
+                let outHeight = vh;
+                let outSourceDur = duration;
+
+                if (isFastPass) {
+                  if (statusEl) statusEl.textContent = '⚡ Packaging original HD video (zero quality loss)...';
+                  if (progressBar) progressBar.style.width = '55%';
+                  payloadVideoDataUrl = await this.readBlobAsDataUrl(file);
+                } else {
+                  if (statusEl) statusEl.textContent = '🎬 Encoding trimmed HD video clip...';
+                  const encoded = await this.reencodeTrimmedVideoHD(
+                    file,
+                    st.startSec,
+                    st.endSec,
+                    (pct, curRel, clipDur) => {
+                      const barPct = Math.round(10 + pct * 75);
+                      if (progressBar) progressBar.style.width = `${barPct}%`;
+                      if (statusEl) statusEl.textContent = `🎬 Encoding HD clip... ${Math.round(pct * 100)}% (${curRel.toFixed(1)}s / ${clipDur.toFixed(1)}s)`;
+                    },
+                    st.abortController
+                  );
+                  payloadVideoDataUrl = encoded.videoDataUrl;
+                  outStartSec = 0;
+                  outEndSec = encoded.clipDur;
+                  outSourceDur = encoded.clipDur;
+                  outWidth = encoded.width;
+                  outHeight = encoded.height;
+                }
+
+                if (this._videoTrimState !== st || st.abortController.aborted) return;
+                if (progressBar) progressBar.style.width = '90%';
+                if (statusEl) statusEl.textContent = '☁️ Uploading HD video to your account...';
+                if (spotStatusEl) spotStatusEl.textContent = '☁️ Uploading HD video background...';
+
+                const res = await this.apiRequest('/api/user/background-media', 'POST', {
+                  mediaType: 'video',
+                  videoDataUrl: payloadVideoDataUrl,
+                  poster,
+                  startSec: Number(outStartSec.toFixed(2)),
+                  endSec: Number(outEndSec.toFixed(2)),
+                  sourceDurationSec: Number(outSourceDur.toFixed(2)),
+                  width: outWidth,
+                  height: outHeight,
+                  autoEquip: true
+                });
+
+                if (res && res.ok) {
+                  if (progressBar) progressBar.style.width = '100%';
+                  this.currentUser.customBackgroundVideo = res.customBackgroundVideo;
+                  this.currentUser.customBgUpdatedAt = res.customBgUpdatedAt;
+                  this.closeVideoTrimmerModal();
+                  this.applyBackgroundSkin('bg_custom_video', false, true);
+                  this.renderBgSkinsGrid();
+                  this.showLockerToast(`🎬 Equipped HD Video Background (${Number(res.clipDurationSec || (outEndSec - outStartSec)).toFixed(1)}s)!`, false);
+                }
+              } catch (err) {
+                if (this._videoTrimState === st) {
+                  st.busy = false;
+                  applyBtn.disabled = false;
+                  applyBtn.textContent = '🚀 Apply HD Video Background';
+                  if (progressWrap) progressWrap.style.display = 'none';
+                  if (statusEl) statusEl.textContent = `❌ ${err.message || 'Video upload failed.'}`;
+                }
+                if (spotStatusEl) spotStatusEl.textContent = `❌ ${err.message || 'Video upload failed.'}`;
+                if (!String(err.message || '').toLowerCase().includes('cancel')) {
+                  this.showLockerToast(`❌ ${err.message || 'Video upload failed.'}`, true);
+                }
+              }
+            };
           }
         }
 
@@ -4559,41 +5630,23 @@ class FlappyBirdUIAndProgression {
           const statusEl = document.getElementById('bg-upload-status-text');
           try {
             if (mediaType === 'video') {
-              if (statusEl) statusEl.textContent = '⏳ Extracting 30 FPS video frames...';
-              this.showLockerToast('🎬 Extracting smooth 30 FPS frames from video...', false);
-              const frames = await this.extract15FramesFromVideoFile(file, (cur, tot) => {
-                if (statusEl) statusEl.textContent = `⏳ Capturing 30 FPS frames (${cur}/${tot})...`;
-              });
-              if (statusEl) statusEl.textContent = `☁️ Saving ${frames.length}-frame 30 FPS loop...`;
-              const res = await this.apiRequest('/api/user/background-media', 'POST', {
-                mediaType: 'video',
-                frames,
-                fps: 30,
-                autoEquip: true
-              });
-              if (res && res.ok) {
-                this.currentUser.customBackgroundVideo = res.customBackgroundVideo;
-                this.currentUser.customBgUpdatedAt = res.customBgUpdatedAt;
-                this.applyBackgroundSkin('bg_custom_video', false, true);
-                this.renderBgSkinsGrid();
-                this.showLockerToast(`🎬 Uploaded & equipped 30 FPS video background (${frames.length} frames)!`, false);
-              }
-            } else {
-              if (statusEl) statusEl.textContent = '⏳ Optimizing picture...';
-              const imageDataUrl = await this.compressImageToDataUrl(file);
-              if (statusEl) statusEl.textContent = '☁️ Saving picture...';
-              const res = await this.apiRequest('/api/user/background-media', 'POST', {
-                mediaType: 'image',
-                imageDataUrl,
-                autoEquip: true
-              });
-              if (res && res.ok) {
-                this.currentUser.customBackgroundImage = res.customBackgroundImage;
-                this.currentUser.customBgUpdatedAt = res.customBgUpdatedAt;
-                this.applyBackgroundSkin('bg_custom_image', false, true);
-                this.renderBgSkinsGrid();
-                this.showLockerToast('🖼️ Uploaded & equipped Custom Picture Background!', false);
-              }
+              await this.openVideoTrimmerModal(file);
+              return;
+            }
+            if (statusEl) statusEl.textContent = '⏳ Optimizing Full HD 1080p picture...';
+            const imageDataUrl = await this.compressImageToDataUrl(file);
+            if (statusEl) statusEl.textContent = '☁️ Saving Full HD picture...';
+            const res = await this.apiRequest('/api/user/background-media', 'POST', {
+              mediaType: 'image',
+              imageDataUrl,
+              autoEquip: true
+            });
+            if (res && res.ok) {
+              this.currentUser.customBackgroundImage = res.customBackgroundImage;
+              this.currentUser.customBgUpdatedAt = res.customBgUpdatedAt;
+              this.applyBackgroundSkin('bg_custom_image', false, true);
+              this.renderBgSkinsGrid();
+              this.showLockerToast('🖼️ Uploaded & equipped Full HD Picture Background!', false);
             }
           } catch (err) {
             if (statusEl) statusEl.textContent = `❌ ${err.message}`;
@@ -4613,6 +5666,9 @@ class FlappyBirdUIAndProgression {
           modal.style.display = 'flex';
           modal.classList.add('active');
           document.body.classList.add('draw-studio-open');
+          if (typeof this.syncHideCustomBgSceneryUI === 'function') {
+            this.syncHideCustomBgSceneryUI();
+          }
 
           const st = this._drawStudio;
           if (st && st.ctx && st.canvas) {
@@ -5364,6 +6420,29 @@ class FlappyBirdUIAndProgression {
             });
           }
 
+          const drawHideSceneryBtn = document.getElementById('btn-draw-hide-scenery');
+          if (drawHideSceneryBtn) {
+            if (typeof this.syncHideCustomBgSceneryUI === 'function') {
+              this.syncHideCustomBgSceneryUI();
+            }
+            drawHideSceneryBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const nextVal = !Boolean(this.settings && this.settings.hideCustomBgScenery);
+              if (typeof this.setHideCustomBgScenery === 'function') {
+                this.setHideCustomBgScenery(nextVal, true);
+              }
+              if (nextVal && st.showMountainGuide) {
+                st.showMountainGuide = false;
+                try { localStorage.setItem('flappy3d_draw_mountain_guide', '0'); } catch (_) {}
+                syncMountainGuideBtn();
+                st.renderMountainGuide();
+              }
+              st.setStatus(nextVal
+                ? '✨ Clouds & Terrain HIDDEN — your entire 16:9 drawing will be visible in-game!'
+                : '☁️🏔️ Clouds & Terrain restored (normal 3D scenery)');
+            });
+          }
+
           const handleStudioResize = () => {
             if (!modal.classList.contains('active')) return;
             st.fitCanvasFrame();
@@ -5722,7 +6801,8 @@ class FlappyBirdUIAndProgression {
             startSpeeds: { easy: 1.0, medium: 1.0, hard: 1.0, extreme: 1.0 },
             cameraTilt: true,
             showFPS: true,
-            showHitbox: false
+            showHitbox: false,
+            hideCustomBgScenery: false
           };
           this.settings = { ...DEFAULT_SETTINGS, startSpeeds: { ...DEFAULT_SETTINGS.startSpeeds } };
           try {
@@ -5760,6 +6840,50 @@ class FlappyBirdUIAndProgression {
           if (hitboxCb) hitboxCb.checked = Boolean(this.settings.showHitbox);
           if (this.hitboxRingMesh) {
             this.hitboxRingMesh.visible = Boolean(this.settings.showHitbox);
+          }
+          this.syncHideCustomBgSceneryUI();
+          if (typeof this.updateEnvironmentSceneryVisibility === 'function') {
+            this.updateEnvironmentSceneryVisibility();
+          }
+        }
+
+        syncHideCustomBgSceneryUI() {
+          const isHidden = Boolean(this.settings && this.settings.hideCustomBgScenery);
+          const settingsCb = document.getElementById('setting-hide-custom-bg-scenery');
+          if (settingsCb) settingsCb.checked = isHidden;
+          const settingsLbl = document.getElementById('setting-hide-custom-bg-scenery-label');
+          if (settingsLbl) settingsLbl.textContent = isHidden ? 'Hidden (Full BG)' : 'Off';
+
+          const spotBtn = document.getElementById('btn-bg-toggle-clean-scenery');
+          if (spotBtn) {
+            spotBtn.classList.toggle('active', isHidden);
+            spotBtn.setAttribute('aria-pressed', isHidden ? 'true' : 'false');
+            spotBtn.textContent = isHidden ? '✨ Clouds & Terrain: HIDDEN' : '☁️🏔️ Hide Clouds & Terrain: OFF';
+          }
+
+          const drawBtn = document.getElementById('btn-draw-hide-scenery');
+          if (drawBtn) {
+            drawBtn.classList.toggle('active', isHidden);
+            drawBtn.setAttribute('aria-pressed', isHidden ? 'true' : 'false');
+            drawBtn.textContent = isHidden ? '✨ Clouds & Terrain: HIDDEN' : '☁️ Hide Clouds & Terrain: OFF';
+          }
+        }
+
+        setHideCustomBgScenery(enabled, shouldSave = true) {
+          if (!this.settings) this.settings = {};
+          this.settings.hideCustomBgScenery = Boolean(enabled);
+          if (shouldSave) this.saveSettings();
+          this.syncHideCustomBgSceneryUI();
+          if (typeof this.updateEnvironmentSceneryVisibility === 'function') {
+            this.updateEnvironmentSceneryVisibility();
+          }
+          if (this.currentAppView === 'skins' && typeof this.showLockerToast === 'function') {
+            this.showLockerToast(
+              this.settings.hideCustomBgScenery
+                ? '✨ Clouds & terrain hidden for custom backgrounds (full view)!'
+                : '☁️🏔️ Clouds & terrain restored.',
+              false
+            );
           }
         }
 
@@ -6012,7 +7136,14 @@ class FlappyBirdUIAndProgression {
             }
           });
 
-          if (viewName === 'skins') {
+          if (typeof this.updatePiratePassBanners === 'function') {
+            this.updatePiratePassBanners();
+          }
+          if (viewName === 'lobby') {
+            if (typeof this.checkAndTriggerPendingPirateAnimation === 'function') {
+              this.checkAndTriggerPendingPirateAnimation();
+            }
+          } else if (viewName === 'skins') {
             if (this.currentLockerTab === 'pipes') {
               this.renderPipeSkinsGrid();
             } else if (this.currentLockerTab === 'bg' && typeof this.renderBgSkinsGrid === 'function') {
@@ -6083,6 +7214,28 @@ class FlappyBirdUIAndProgression {
               this.currentUser.grantedSkins = [...userSync.grantedSkins];
               hasGridChanges = true;
             }
+          }
+
+          // 1.75. Sync 7-day Pirate Shop Token status
+          if (typeof userSync.pirateTokenExpiresAt === 'number') {
+            const oldExp = Number(this.currentUser.pirateTokenExpiresAt) || 0;
+            if (oldExp !== userSync.pirateTokenExpiresAt) {
+              this.currentUser.pirateTokenExpiresAt = userSync.pirateTokenExpiresAt;
+              this.currentUser.pirateTokenActive = userSync.pirateTokenExpiresAt > Date.now();
+              hasGridChanges = true;
+            }
+          }
+          if (typeof userSync.pirateTokenCount === 'number') {
+            this.currentUser.pirateTokenCount = userSync.pirateTokenCount;
+          }
+          if (userSync.pirateTokenPendingAnimation) {
+            this.currentUser.pirateTokenPendingAnimation = true;
+          }
+          if (typeof this.updatePiratePassBanners === 'function') {
+            this.updatePiratePassBanners();
+          }
+          if (this.currentUser.pirateTokenPendingAnimation && typeof this.checkAndTriggerPendingPirateAnimation === 'function') {
+            this.checkAndTriggerPendingPirateAnimation();
           }
 
           // 1.5. Sync unlocked background skins from Case Shop or Admin grants

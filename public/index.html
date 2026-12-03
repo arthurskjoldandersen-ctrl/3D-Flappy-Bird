@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
   <!-- Modular Stylesheets -->
   <link rel="stylesheet" href="/css/main.css" />
-  <link rel="stylesheet" href="/css/themes.css" />
+  <link rel="stylesheet" href="/css/themes.css?v=20261201" />
 </head>
 <body class="theme-dark">
   <!-- 3D WebGL Viewport -->
@@ -289,6 +289,19 @@
 
       <!-- VIEW 1: SPACIOUS 3D LOBBY WITH COMMAND DECK -->
       <div id="view-lobby" class="hub-view-panel active-view">
+        <div class="pirate-pass-banner" id="pirate-pass-lobby-banner" style="display:none;">
+          <div class="pirate-pass-banner-left">
+            <span class="pirate-pass-skull">🏴‍☠️</span>
+            <div>
+              <strong>PIRATE SHOP TOKEN ACTIVE — ALL SKINS UNLOCKED!</strong>
+              <span class="pirate-pass-timer" id="pirate-pass-lobby-timer">7d 0h remaining</span>
+            </div>
+          </div>
+          <div class="pirate-pass-banner-actions">
+            <button type="button" class="pirate-pass-mini-btn" id="btn-pirate-banner-locker">🎨 Locker</button>
+            <button type="button" class="pirate-pass-mini-btn subtle" id="btn-pirate-banner-replay" title="Replay the Pirate Shop Token reveal animation">✨ Replay</button>
+          </div>
+        </div>
         <div class="play-deck-card" id="play-command-deck">
 
           <!-- Upgraded Arena Mode Selection Cards -->
@@ -648,6 +661,15 @@
       <!-- VIEW 2: FULL-PAGE SKINS LOCKER VIEW -->
       <div id="view-skins" class="hub-view-panel">
         <div class="locker-full-card card">
+          <div class="pirate-pass-banner compact" id="pirate-pass-locker-banner" style="display:none;">
+            <div class="pirate-pass-banner-left">
+              <span class="pirate-pass-skull">🏴‍☠️</span>
+              <div>
+                <strong>PIRATE SHOP TOKEN ACTIVE — EVERY BIRD, PIPE &amp; BACKGROUND UNLOCKED!</strong>
+                <span class="pirate-pass-timer" id="pirate-pass-locker-timer">7d 0h remaining</span>
+              </div>
+            </div>
+          </div>
           <div class="locker-top-nav">
             <div class="locker-tab-switch">
               <button type="button" class="locker-tab-btn active" id="tab-btn-bird-skins">
@@ -878,6 +900,17 @@
               <button type="button" class="setting-seg-btn" data-particles="medium">🌟 Medium</button>
               <button type="button" class="setting-seg-btn active" data-particles="high">💥 High</button>
             </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-name">Clean Custom Backgrounds (Hide Clouds &amp; Terrain)</span>
+              <span class="setting-desc">Hides 3D clouds, sun, mountains, hills &amp; terrain when using Upload Picture, Draw Your Own, or Video backgrounds so you can see 100% of your background.</span>
+            </div>
+            <label class="setting-switch" style="cursor:pointer; display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" id="setting-hide-custom-bg-scenery" style="width:18px; height:18px; cursor:pointer;" />
+              <span id="setting-hide-custom-bg-scenery-label" style="font-size:0.82rem; font-weight:800; color:var(--text-primary);">Off</span>
+            </label>
           </div>
 
           <div class="settings-section-title" style="justify-content: space-between;">
@@ -1672,9 +1705,16 @@
     </div>
   </div>
 
-  <!-- Dedicated Public Player Profile Modal (Click on any player name on the Leaderboard) -->
+  <!-- Dedicated Public Player Profile Modal (Click on any player name on the Leaderboard or Chat avatar) -->
   <div class="modal-backdrop public-profile-backdrop" id="player-public-profile-modal" role="dialog" aria-modal="true" aria-labelledby="public-profile-username" style="display:none;">
-    <div class="card public-profile-card">
+    <div class="card public-profile-card" id="public-profile-card">
+      <div class="public-profile-bg-layer" id="public-profile-bg-layer" aria-hidden="true">
+        <canvas class="public-profile-bg-canvas" id="public-profile-bg-canvas" width="512" height="512"></canvas>
+        <img class="public-profile-bg-img" id="public-profile-bg-img" alt="" />
+        <video class="public-profile-bg-video" id="public-profile-bg-video" muted playsinline loop preload="auto"></video>
+      </div>
+      <div class="public-profile-bg-scrim" aria-hidden="true"></div>
+      <div class="public-profile-scroll">
       <div class="public-profile-header">
         <div class="public-profile-hero">
           <div class="public-avatar-circle" id="public-profile-avatar">🐤</div>
@@ -1703,6 +1743,13 @@
             <div>
               <div class="public-loadout-label">Pipe Skin</div>
               <strong class="public-loadout-name" id="public-pipe-name">Classic Green</strong>
+            </div>
+          </div>
+          <div class="public-loadout-item" id="public-loadout-bg">
+            <span class="public-loadout-swatch" id="public-bg-swatch">🌤️</span>
+            <div>
+              <div class="public-loadout-label">Background</div>
+              <strong class="public-loadout-name" id="public-bg-name">Classic Skybox</strong>
             </div>
           </div>
         </div>
@@ -1759,6 +1806,7 @@
 
       <div class="public-profile-footer">
         <button type="button" class="btn-public-profile-close" id="public-profile-footer-close-btn">Close Profile</button>
+      </div>
       </div>
     </div>
   </div>
@@ -1881,6 +1929,9 @@
           <button type="button" class="draw-guide-toggle-btn active" id="btn-draw-mountain-guide" aria-pressed="true" title="Show/hide where the 3D mountains, hills, ground &amp; screen crop sit on your drawing (never saved onto your art)">
             🏔️ Mountain Guide: ON
           </button>
+          <button type="button" class="draw-guide-toggle-btn" id="btn-draw-hide-scenery" aria-pressed="false" title="Hide 3D clouds, sun, mountains &amp; terrain when using Upload Picture, Draw, or Video backgrounds so your entire background is visible">
+            ☁️ Hide Clouds &amp; Terrain: OFF
+          </button>
         </div>
 
         <!-- Color Picker + 18 Pro Swatches -->
@@ -1931,6 +1982,156 @@
     </div>
   </div>
 
+  <!-- HD Video Background Trimmer Studio Modal (Max 30s Clip Selector) -->
+  <div id="bg-video-trim-modal" class="video-trim-overlay" role="dialog" aria-modal="true" aria-labelledby="video-trim-title" style="display: none;">
+    <div class="video-trim-card">
+      <div class="video-trim-header">
+        <div class="video-trim-title-wrap">
+          <span class="video-trim-icon">🎬</span>
+          <div>
+            <h3 id="video-trim-title">HD Video Background Studio</h3>
+            <p class="video-trim-sub" id="video-trim-meta">Choose any part of your video (up to 30 seconds max) in crisp HD.</p>
+          </div>
+        </div>
+        <button type="button" class="draw-studio-close-btn" id="btn-video-trim-close" title="Close (Esc)">✕</button>
+      </div>
+
+      <div class="video-trim-preview-wrap">
+        <video id="bg-trim-preview-video" class="video-trim-video" muted playsinline preload="auto"></video>
+        <div class="video-trim-preview-badge" id="video-trim-preview-badge">▶️ 0:00.0 → 0:00.0 (0.0s / 30s max)</div>
+      </div>
+
+      <div class="video-trim-controls">
+        <div class="video-trim-quick-bar">
+          <div class="video-trim-quick-left">
+            <button type="button" class="draw-tool-action-btn" id="btn-trim-play-pause">⏸️ Pause</button>
+            <button type="button" class="draw-tool-action-btn" id="btn-trim-jump-start">⏮ Start</button>
+            <button type="button" class="draw-tool-action-btn" id="btn-trim-select-max">↔️ Full / Max 30s</button>
+          </div>
+          <div class="video-trim-duration-pill" id="video-trim-duration-pill">Selected: 0.0s / 30.0s max</div>
+        </div>
+
+        <div class="video-trim-timeline-wrap" id="video-trim-timeline-wrap" title="Drag the highlighted window or sliders to choose which part of the video to loop">
+          <div class="video-trim-filmstrip" id="video-trim-filmstrip"></div>
+          <div class="video-trim-dim-left" id="video-trim-dim-left"></div>
+          <div class="video-trim-dim-right" id="video-trim-dim-right"></div>
+          <div class="video-trim-selection" id="video-trim-selection">
+            <span class="video-trim-handle left"></span>
+            <span class="video-trim-handle right"></span>
+          </div>
+          <div class="video-trim-playhead" id="video-trim-playhead"></div>
+        </div>
+
+        <div class="video-trim-sliders-grid">
+          <label class="video-trim-slider-box">
+            <span>Start Time: <strong id="video-trim-start-label">0:00.0</strong></span>
+            <input type="range" id="bg-trim-start-slider" min="0" max="30" step="0.1" value="0" />
+          </label>
+          <label class="video-trim-slider-box">
+            <span>End Time: <strong id="video-trim-end-label">0:30.0</strong></span>
+            <input type="range" id="bg-trim-end-slider" min="0" max="30" step="0.1" value="30" />
+          </label>
+        </div>
+
+        <div class="video-trim-progress-wrap" id="video-trim-progress-wrap" style="display: none;">
+          <div class="video-trim-progress-track">
+            <div class="video-trim-progress-bar" id="video-trim-progress-bar"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="video-trim-footer">
+        <span class="video-trim-status" id="video-trim-status">Adjust Start &amp; End to pick your favorite clip (max 30s).</span>
+        <div class="video-trim-footer-btns">
+          <button type="button" class="draw-tool-action-btn" id="btn-video-trim-cancel">Cancel</button>
+          <button type="button" class="draw-save-apply-btn" id="btn-video-trim-apply">🚀 Apply HD Video Background</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fortnite-Style Ultra-Rare 1/50,000 Pirate Shop Token Lobby Reveal Overlay -->
+  <div id="pirate-token-overlay" class="pirate-token-overlay" role="dialog" aria-modal="true" aria-labelledby="pirate-token-title" style="display: none;">
+    <div class="pirate-sunburst" aria-hidden="true"></div>
+    <div class="pirate-coin-burst" id="pirate-coin-burst" aria-hidden="true"></div>
+    <div class="pirate-token-stage">
+      <div class="pirate-rarity-stamp">☠️ ULTRA-RARE 1 IN 50,000 PIPE DROP ☠️</div>
+
+      <div class="pirate-token-coin-wrap" id="pirate-token-coin-wrap">
+        <div class="pirate-token-aura" aria-hidden="true"></div>
+        <div class="pirate-token-coin">
+          <svg class="pirate-token-svg" viewBox="0 0 240 240" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="pirateGoldGrad" cx="35%" cy="30%" r="72%">
+                <stop offset="0%" stop-color="#fef08a"/>
+                <stop offset="38%" stop-color="#f59e0b"/>
+                <stop offset="78%" stop-color="#b45309"/>
+                <stop offset="100%" stop-color="#78350f"/>
+              </radialGradient>
+              <radialGradient id="pirateInnerGrad" cx="50%" cy="40%" r="65%">
+                <stop offset="0%" stop-color="#1e293b"/>
+                <stop offset="70%" stop-color="#0f172a"/>
+                <stop offset="100%" stop-color="#020617"/>
+              </radialGradient>
+              <linearGradient id="pirateHatGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#334155"/>
+                <stop offset="100%" stop-color="#090d16"/>
+              </linearGradient>
+              <linearGradient id="pirateSwordGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#f8fafc"/>
+                <stop offset="60%" stop-color="#cbd5e1"/>
+                <stop offset="100%" stop-color="#64748b"/>
+              </linearGradient>
+            </defs>
+            <g stroke="#0f172a" stroke-width="3" stroke-linejoin="round">
+              <path d="M40 198 L184 54 L196 42 L190 64 L54 206 Z" fill="url(#pirateSwordGrad)"/>
+              <path d="M200 198 L56 54 L44 42 L50 64 L186 206 Z" fill="url(#pirateSwordGrad)"/>
+            </g>
+            <circle cx="120" cy="124" r="96" fill="url(#pirateGoldGrad)" stroke="#fef9c3" stroke-width="5"/>
+            <circle cx="120" cy="124" r="82" fill="url(#pirateInnerGrad)" stroke="#fbbf24" stroke-width="4" stroke-dasharray="9 5"/>
+            <path d="M120 48 L128 112 L192 124 L128 136 L120 200 L112 136 L48 124 L112 112 Z" fill="rgba(250, 204, 21, 0.14)"/>
+            <g transform="translate(0, 6)">
+              <path d="M84 114 C84 86, 156 86, 156 114 C156 130, 148 140, 141 146 L141 161 C141 166, 136 170, 130 170 L110 170 C104 170, 99 166, 99 161 L99 146 C92 140, 84 130, 84 114 Z" fill="#f8fafc" stroke="#1e293b" stroke-width="3.5"/>
+              <line x1="111" y1="154" x2="111" y2="169" stroke="#1e293b" stroke-width="3"/>
+              <line x1="120" y1="154" x2="120" y2="169" stroke="#1e293b" stroke-width="3"/>
+              <line x1="129" y1="154" x2="129" y2="169" stroke="#1e293b" stroke-width="3"/>
+              <circle cx="105" cy="121" r="10.5" fill="#0f172a"/>
+              <circle cx="105" cy="121" r="5" fill="#38bdf8"/>
+              <circle cx="135" cy="121" r="12" fill="#020617" stroke="#f59e0b" stroke-width="2.5"/>
+              <line x1="87" y1="106" x2="152" y2="123" stroke="#020617" stroke-width="4.5"/>
+              <path d="M120 131 L115 141 L125 141 Z" fill="#0f172a"/>
+              <path d="M60 98 C72 64, 102 48, 120 48 C138 48, 168 64, 180 98 C158 106, 140 103, 120 103 C100 103, 82 106, 60 98 Z" fill="url(#pirateHatGrad)" stroke="#fbbf24" stroke-width="4" stroke-linejoin="round"/>
+              <circle cx="120" cy="79" r="9.5" fill="#fbbf24" stroke="#78350f" stroke-width="2"/>
+              <circle cx="120" cy="79" r="4" fill="#fef08a"/>
+              <path d="M80 102 Q120 112 160 102 L156 109 Q120 119 84 109 Z" fill="#dc2626"/>
+            </g>
+            <rect x="52" y="182" width="136" height="28" rx="14" fill="#dc2626" stroke="#fde047" stroke-width="3"/>
+            <text x="120" y="201" text-anchor="middle" fill="#fef9c3" font-family="Fredoka, sans-serif" font-weight="800" font-size="14" letter-spacing="1.2">PIRATE TOKEN</text>
+          </svg>
+          <div class="pirate-coin-sheen" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <h2 class="pirate-token-title" id="pirate-token-title">PIRATE SHOP TOKEN!</h2>
+      <p class="pirate-token-subtitle" id="pirate-token-subtitle">Ahoy! You hit the legendary 1-in-50,000 drop while passing a pipe!</p>
+
+      <div class="pirate-reward-card">
+        <div class="pirate-reward-headline">👑 EVERY SKIN UNLOCKED FOR 7 DAYS!</div>
+        <div class="pirate-reward-perks">
+          <span>🐦 All Bird Skins</span>
+          <span>🏗️ All Pipe Skins</span>
+          <span>🌄 All Backgrounds</span>
+        </div>
+        <div class="pirate-reward-expiry" id="pirate-reveal-expiry-text">⏳ Active for 7 days (168 hours)</div>
+      </div>
+
+      <div class="pirate-token-actions">
+        <button type="button" class="pirate-cta-primary" id="btn-pirate-open-locker">🎨 Open Skins Locker (All Unlocked!)</button>
+        <button type="button" class="pirate-cta-secondary" id="btn-pirate-claim-close">⚓ Back to Lobby</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Three.js WebGL Engine (Local First with CDN Fallback) -->
   <script src="/js/three.min.js"></script>
   <script>
@@ -1941,12 +2142,12 @@
 
   <!-- Modular Client Architecture -->
   <script src="/js/config.js"></script>
-  <script src="/js/skins-data.js"></script>
-  <script src="/js/sound.js"></script>
+  <script src="/js/skins-data.js?v=20261126b"></script>
+  <script src="/js/sound.js?v=20261201"></script>
   <script src="/js/textures.js"></script>
-  <script src="/js/ui-views.js?v=20261124"></script>
-  <script src="/js/models-3d.js"></script>
-  <script src="/js/chat.js?v=20261124"></script>
-  <script src="/js/game.js?v=20261124"></script>
+  <script src="/js/ui-views.js?v=20261201"></script>
+  <script src="/js/models-3d.js?v=20261126b"></script>
+  <script src="/js/chat.js?v=20261126b"></script>
+  <script src="/js/game.js?v=20261201"></script>
 </body>
 </html>

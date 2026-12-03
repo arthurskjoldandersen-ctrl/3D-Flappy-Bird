@@ -239,6 +239,9 @@
           }
           setInterval(() => {
             if (document.hidden) return;
+            if (typeof this.updatePiratePassBanners === 'function') {
+              this.updatePiratePassBanners();
+            }
             if (this.state === GAME_STATE.START || this.state === GAME_STATE.GAMEOVER) {
               if (this._hasPendingRunFinishes && typeof this.flushPendingRunFinishes === 'function') {
                 this.flushPendingRunFinishes();
@@ -419,6 +422,16 @@
                 if (drawModal && (drawModal.classList.contains('active') || (drawModal.style.display && drawModal.style.display !== 'none'))) {
                   if (typeof this.closeBackgroundDrawStudio === 'function') this.closeBackgroundDrawStudio();
                   else { drawModal.classList.remove('active'); drawModal.style.display = 'none'; }
+                }
+                const trimModal = document.getElementById('bg-video-trim-modal');
+                if (trimModal && (trimModal.classList.contains('active') || (trimModal.style.display && trimModal.style.display !== 'none'))) {
+                  if (typeof this.closeVideoTrimmerModal === 'function') this.closeVideoTrimmerModal();
+                  else { trimModal.classList.remove('active'); trimModal.style.display = 'none'; }
+                }
+                const pirateOverlay = document.getElementById('pirate-token-overlay');
+                if (pirateOverlay && (pirateOverlay.classList.contains('active') || (pirateOverlay.style.display && pirateOverlay.style.display !== 'none'))) {
+                  if (typeof this.closePirateShopTokenAnimation === 'function') this.closePirateShopTokenAnimation();
+                  else { pirateOverlay.classList.remove('active'); pirateOverlay.style.display = 'none'; }
                 }
               }
               return;
@@ -1216,6 +1229,16 @@
             });
           }
 
+          // Settings Controls: Hide Clouds & Terrain for Custom Backgrounds (Picture / Draw / Video)
+          const cbHideCustomScenery = document.getElementById('setting-hide-custom-bg-scenery');
+          if (cbHideCustomScenery) {
+            cbHideCustomScenery.addEventListener('change', (e) => {
+              if (typeof this.setHideCustomBgScenery === 'function') {
+                this.setHideCustomBgScenery(Boolean(e.target.checked), true);
+              }
+            });
+          }
+
           // Settings Controls: Reset to Defaults
           const btnResetSettings = document.getElementById('btn-settings-reset');
           if (btnResetSettings) {
@@ -1598,8 +1621,8 @@
           if (this.chat && typeof this.chat.onRoundEnd === 'function') {
             this.chat.onRoundEnd();
           }
-          this.switchView('lobby');
           this.state = GAME_STATE.START;
+          this.switchView('lobby');
           this.spawnLobbyPreviewPipes();
           this.simBirdY = CONFIG.birdStartY;
           this.prevBirdY = CONFIG.birdStartY;
@@ -1916,6 +1939,23 @@
             }
             if (verifyRes.careerStats) {
               this.currentUser.careerStats = verifyRes.careerStats;
+            }
+            if (typeof verifyRes.pirateTokenExpiresAt === 'number') {
+              this.currentUser.pirateTokenExpiresAt = verifyRes.pirateTokenExpiresAt;
+              this.currentUser.pirateTokenActive = verifyRes.pirateTokenExpiresAt > Date.now();
+            }
+            if (typeof verifyRes.pirateTokenCount === 'number') {
+              this.currentUser.pirateTokenCount = verifyRes.pirateTokenCount;
+            }
+            if (verifyRes.pirateTokenWon) {
+              this.currentUser.pirateTokenPendingAnimation = true;
+              this._pendingPirateTokenReveal = {
+                expiresAt: verifyRes.pirateTokenExpiresAt || (Date.now() + 7 * 24 * 60 * 60 * 1000),
+                pipeNumber: verifyRes.pirateTokenPipe || 0
+              };
+              if (typeof this.updatePiratePassBanners === 'function') {
+                this.updatePiratePassBanners();
+              }
             }
             this._lastRunFinishAt = Date.now();
           }
@@ -2266,7 +2306,9 @@
 
                 if (statusPill) {
                   statusPill.className = 'anticheat-status verified';
-                  if (verifyRes.autoHidden) {
+                  if (verifyRes.pirateTokenWon) {
+                    statusPill.textContent = '🏴‍☠️ 1/50,000 PIRATE SHOP TOKEN FOUND! Return to Lobby to reveal & claim 7 days of ALL SKINS!';
+                  } else if (verifyRes.autoHidden) {
                     statusPill.textContent = `🛡️ Verified (${finalTicks} ticks) • 🕒 Weekend / Off-Hours — Saved & Hidden from Leaderboard`;
                   } else if (verifyRes.timeframePlacements) {
                     const p = verifyRes.timeframePlacements;
@@ -2695,7 +2737,7 @@
               ? activeSpecSimSpeed
               : (this.state === GAME_STATE.START ? 3.2 : 0));
 
-          if (visualScrollSpeed > 0) {
+          if (visualScrollSpeed > 0 && !this._sceneryHiddenForCustomBg) {
             this.groundTexture.offset.x = (this.groundTexture.offset.x + (visualScrollSpeed * worldScrollDt) * 0.25) % 1.0;
 
             for (let i = 0; i < this.clouds.length; i++) {
@@ -4458,6 +4500,20 @@
               const rr = res.runResult;
               if (this.currentUser && rr.records) {
                 this.currentUser.records = rr.records;
+              }
+              if (this.currentUser && typeof rr.pirateTokenExpiresAt === 'number') {
+                this.currentUser.pirateTokenExpiresAt = rr.pirateTokenExpiresAt;
+                this.currentUser.pirateTokenActive = rr.pirateTokenExpiresAt > Date.now();
+              }
+              if (this.currentUser && rr.pirateTokenWon) {
+                this.currentUser.pirateTokenPendingAnimation = true;
+                this._pendingPirateTokenReveal = {
+                  expiresAt: rr.pirateTokenExpiresAt || (Date.now() + 7 * 24 * 60 * 60 * 1000),
+                  pipeNumber: rr.pirateTokenPipe || 0
+                };
+                if (typeof this.updatePiratePassBanners === 'function') {
+                  this.updatePiratePassBanners();
+                }
               }
               if (rr.leaderboards) {
                 this.leaderboards = rr.leaderboards;

@@ -375,12 +375,12 @@ export class FlappyGameServerDO extends DurableObject {
         headersObj['host'] = url.host;
       }
 
-      // Read body upfront for write methods (up to 15 MB for HD drawings / 30 FPS videos / DB recovery imports)
+      // Read body upfront for write methods (up to 18 MB for HD drawings / 30s HD videos / DB recovery imports)
       let rawBody = '';
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         try {
           rawBody = await request.text();
-          if (rawBody.length > 15 * 1024 * 1024) {
+          if (rawBody.length > 18 * 1024 * 1024) {
             return jsonErrorResponse(413, 'Payload too large');
           }
         } catch (_) {

@@ -36,6 +36,10 @@ const {
   resetAllRecordsAdmin,
   formatReadableTimestamp,
   isSkinUnlockedForUser,
+  hasActivePirateToken,
+  reconcileExpiredPirateTokenSkins,
+  grantPirateShopToken,
+  rollPirateShopTokenForPipes,
   settleCompletedLeaderboardPeriods,
   getUserActiveAllTimeLbSkins,
   getUserAllTimePlacements,
@@ -1402,6 +1406,7 @@ function getLocalAddresses() {
 }
 
 function formatClientUserPayload(u) {
+  reconcileExpiredPirateTokenSkins(u);
   return {
     username: u.username,
     selectedSkin: u.selectedSkin || 'classic',
@@ -1419,6 +1424,10 @@ function formatClientUserPayload(u) {
     unlockedLeaderboardSkins: Array.isArray(u.unlockedLeaderboardSkins) ? u.unlockedLeaderboardSkins : [],
     activeAllTimeLbSkins: getUserActiveAllTimeLbSkins(u),
     allTimeLbPlacements: getUserAllTimePlacements(u),
+    pirateTokenExpiresAt: Number(u.pirateTokenExpiresAt) || 0,
+    pirateTokenActive: hasActivePirateToken(u),
+    pirateTokenCount: Number(u.pirateTokenCount) || 0,
+    pirateTokenPendingAnimation: Boolean(u.pirateTokenPendingAnimation),
     maxAccounts: (typeof u.maxAccounts === 'number' && u.maxAccounts >= 1) ? u.maxAccounts : null,
     effectiveMaxAccounts: Number(u.effectiveMaxAccounts) || 5,
     overAccountLimit: Boolean(u.overAccountLimit),
@@ -1695,6 +1704,15 @@ function processVerifiedRunSubmission(user, diffKey, verifiedScore, options = {}
     console.warn('Chat announcement notice:', annErr.message);
   }
 
+  const pirateRoll = verifiedScore > 0
+    ? rollPirateShopTokenForPipes(user, verifiedScore)
+    : {
+      won: false,
+      pipeNumber: 0,
+      pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
+      pirateTokenCount: Number(user.pirateTokenCount) || 0
+    };
+
   const allTf = buildAllTimeframeLeaderboards(100);
   const basePayload = {
     verified: true,
@@ -1712,6 +1730,12 @@ function processVerifiedRunSubmission(user, diffKey, verifiedScore, options = {}
     selectedSkin: user.selectedSkin || 'classic',
     unlockedLeaderboardSkins: Array.isArray(user.unlockedLeaderboardSkins) ? user.unlockedLeaderboardSkins : [],
     activeAllTimeLbSkins: getUserActiveAllTimeLbSkins(user),
+    pirateTokenWon: Boolean(pirateRoll && pirateRoll.won),
+    pirateTokenPipe: (pirateRoll && pirateRoll.pipeNumber) || 0,
+    pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
+    pirateTokenActive: hasActivePirateToken(user),
+    pirateTokenCount: Number(user.pirateTokenCount) || 0,
+    pirateTokenPendingAnimation: Boolean(user.pirateTokenPendingAnimation),
     resetBoundaries: allTf.resetBoundaries
   };
 
@@ -2230,14 +2254,14 @@ async function handleApiRequest(req, res, pathname, port) {
     }
   }
 
-  // 7aa. Upload / Fetch Custom Picture (`1%`) or 15-Frame Video (`0.1%`) Background
+  // 7aa. Upload / Fetch Custom HD Picture (`1%`), HD Drawing, or up to 30s HD Video (`0.1%`) Background
   if (req.method === 'POST' && pathname === '/api/user/background-media') {
     const auth = getAuthenticatedUser(req);
     if (!auth) {
       return sendJSON(res, 401, { error: 'Please log in to upload custom background media!' });
     }
     try {
-      const body = await readJsonBody(req, 8 * 1024 * 1024);
+      const body = await readJsonBody(req, 16 * 1024 * 1024);
       const result = saveUserCustomBackgroundMedia(auth.user.username, body);
       return sendJSON(res, 200, result);
     } catch (err) {
@@ -2257,6 +2281,51 @@ async function handleApiRequest(req, res, pathname, port) {
       customBackgroundVideo: auth.user.customBackgroundVideo || null,
       customBackgroundDrawing: auth.user.customBackgroundDrawing || null,
       customBgUpdatedAt: Number(auth.user.customBgUpdatedAt) || 0
+    });
+  }
+
+  // 7ab. Acknowledge Pirate Shop Token lobby reveal animation once played
+  if (req.method === 'POST' && pathname === '/api/user/pirate-token-ack') {
+    const auth = getAuthenticatedUser(req);
+    if (!auth) {
+      return sendJSON(res, 401, { error: 'Not authenticated' });
+    }
+    if (auth.user.pirateTokenPendingAnimation) {
+      auth.user.pirateTokenPendingAnimation = false;
+      saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
+    }
+    return sendJSON(res, 200, {
+      ok: true,
+      pirateTokenExpiresAt: Number(auth.user.pirateTokenExpiresAt) || 0,
+      pirateTokenActive: hasActivePirateToken(auth.user)
+    });
+  }
+
+  // 7ac. Admin-only (MeDonut) Pirate Shop Token Grant / Preview Trigger
+  if (req.method === 'POST' && pathname === '/api/user/pirate-token-trigger') {
+    const auth = getAuthenticatedUser(req);
+    if (!auth || auth.usernameKey !== 'medonut') {
+      return sendJSON(res, 403, { error: 'Admin access required.' });
+    }
+    const body = await readJsonBody(req).catch(() => ({}));
+    const targetName = (body && typeof body.username === 'string' && body.username.trim())
+      ? body.username.trim().toLowerCase()
+      : auth.usernameKey;
+    const targetUser = db.users && db.users[targetName];
+    if (!targetUser) {
+      return sendJSON(res, 404, { error: 'Target player not found.' });
+    }
+    const resGrant = grantPirateShopToken(targetUser, {
+      source: 'admin',
+      silentChat: Boolean(body && body.silentChat)
+    });
+    return sendJSON(res, 200, {
+      ok: true,
+      username: targetUser.username,
+      pirateTokenExpiresAt: resGrant.pirateTokenExpiresAt,
+      pirateTokenActive: true,
+      pirateTokenCount: resGrant.pirateTokenCount,
+      pirateTokenPendingAnimation: true
     });
   }
 
@@ -2321,6 +2390,7 @@ async function handleApiRequest(req, res, pathname, port) {
       ranks[diff] = idx !== -1 ? `#${idx + 1}` : 'Unranked';
     });
 
+    const equippedBg = user.selectedBackground || 'bg_classic';
     return sendJSON(res, 200, {
       profile: {
         username: user.username,
@@ -2329,6 +2399,10 @@ async function handleApiRequest(req, res, pathname, port) {
         recordTimestamps: user.recordTimestamps || {},
         selectedSkin: user.selectedSkin || 'classic',
         selectedPipeSkin: user.selectedPipeSkin || 'classic_pipe',
+        selectedBackground: equippedBg,
+        customBackgroundImage: equippedBg === 'bg_custom_image' ? (user.customBackgroundImage || null) : null,
+        customBackgroundDrawing: equippedBg === 'bg_custom_draw' ? (user.customBackgroundDrawing || null) : null,
+        customBackgroundVideo: equippedBg === 'bg_custom_video' ? (user.customBackgroundVideo || null) : null,
         avatarSkinId: user.avatarSkinId || user.selectedSkin || 'classic',
         createdAt: user.createdAt || Date.now(),
         totalRuns,
@@ -2528,6 +2602,7 @@ async function handleApiRequest(req, res, pathname, port) {
     const auth = getAuthenticatedUser(req);
     let userSync = null;
     if (auth && auth.user) {
+      reconcileExpiredPirateTokenSkins(auth.user);
       userSync = {
         username: auth.user.username,
         selectedSkin: auth.user.selectedSkin || 'classic',
@@ -2540,6 +2615,10 @@ async function handleApiRequest(req, res, pathname, port) {
         adminLockedSkins: Array.isArray(auth.user.adminLockedSkins) ? auth.user.adminLockedSkins : [],
         unlockedLeaderboardSkins: Array.isArray(auth.user.unlockedLeaderboardSkins) ? auth.user.unlockedLeaderboardSkins : [],
         activeAllTimeLbSkins: getUserActiveAllTimeLbSkins(auth.user),
+        pirateTokenExpiresAt: Number(auth.user.pirateTokenExpiresAt) || 0,
+        pirateTokenActive: hasActivePirateToken(auth.user),
+        pirateTokenCount: Number(auth.user.pirateTokenCount) || 0,
+        pirateTokenPendingAnimation: Boolean(auth.user.pirateTokenPendingAnimation),
         duelCoins: Math.floor(Number(auth.user.duelCoins) || 0),
         duelElo: typeof auth.user.duelElo === 'number' ? auth.user.duelElo : 1000,
         duel2v2Elo: typeof auth.user.duel2v2Elo === 'number' ? auth.user.duel2v2Elo : 1000,

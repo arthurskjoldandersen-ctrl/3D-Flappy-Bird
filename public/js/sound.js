@@ -192,6 +192,78 @@
             osc.stop(now + n.time + n.dur + 0.02);
           });
         }
+
+        playPirateShopFanfare() {
+          if (this.isMuted) return;
+          this.initContext();
+          if (!this.ctx) return;
+
+          const now = this.ctx.currentTime;
+          const vol = typeof this.masterVolume === 'number' ? Math.max(0.05, Math.min(1, this.masterVolume)) : 1.0;
+
+          // 1. Deep ship-cannon boom impact on reveal
+          try {
+            const boomOsc = this.ctx.createOscillator();
+            const boomGain = this.ctx.createGain();
+            boomOsc.type = 'sine';
+            boomOsc.frequency.setValueAtTime(145, now);
+            boomOsc.frequency.exponentialRampToValueAtTime(34, now + 0.38);
+            boomGain.gain.setValueAtTime(0.32 * vol, now);
+            boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+            boomOsc.connect(boomGain);
+            boomGain.connect(this.ctx.destination);
+            boomOsc.start(now);
+            boomOsc.stop(now + 0.44);
+          } catch (_) {}
+
+          // 2. Swashbuckling Pirate Sea-Shanty Brass Fanfare
+          const melody = [
+            { freq: 293.66, time: 0.08, dur: 0.14 },
+            { freq: 349.23, time: 0.22, dur: 0.14 },
+            { freq: 440.00, time: 0.36, dur: 0.22 },
+            { freq: 440.00, time: 0.58, dur: 0.12 },
+            { freq: 493.88, time: 0.70, dur: 0.14 },
+            { freq: 523.25, time: 0.84, dur: 0.18 },
+            { freq: 587.33, time: 1.02, dur: 0.24 },
+            { freq: 659.25, time: 1.26, dur: 0.16 },
+            { freq: 739.99, time: 1.42, dur: 0.22 },
+            { freq: 880.00, time: 1.62, dur: 0.58 }
+          ];
+          melody.forEach((n) => {
+            const osc = this.ctx.createOscillator();
+            const filter = this.ctx.createBiquadFilter();
+            const gain = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(n.freq, now + n.time);
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(1900, now + n.time);
+            gain.gain.setValueAtTime(0.001, now + n.time);
+            gain.gain.linearRampToValueAtTime(0.16 * vol, now + n.time + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + n.time + n.dur);
+            osc.connect(filter);
+            filter.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now + n.time);
+            osc.stop(now + n.time + n.dur + 0.03);
+          });
+
+          // 3. Shimmering gold doubloon treasure chimes
+          const coins = [1174.66, 1479.98, 1760.00, 2349.32, 2959.96];
+          coins.forEach((freq, idx) => {
+            const t = now + 1.55 + idx * 0.075;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, t);
+            gain.gain.setValueAtTime(0.001, t);
+            gain.gain.linearRampToValueAtTime(0.14 * vol, t + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(t);
+            osc.stop(t + 0.40);
+          });
+        }
       }
 
 window.SoundManager = SoundManager;

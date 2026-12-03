@@ -329,17 +329,147 @@ function isSkinNaturallyUnlockedForUser(skinId, user) {
   return false;
 }
 
+const PIRATE_TOKEN_ODDS_DENOM = 50000;
+const PIRATE_TOKEN_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 full days
+
+function hasActivePirateToken(user, now = Date.now()) {
+  if (!user) return false;
+  return (Number(user.pirateTokenExpiresAt) || 0) > now;
+}
+
+function isSkinPermanentlyUnlockedForUser(skinId, user) {
+  if (!skinId || skinId === 'classic' || skinId === 'classic_pipe' || skinId === 'bg_classic') return true;
+  if (!user) return false;
+  const lockedList = Array.isArray(user.adminLockedSkins) ? user.adminLockedSkins : [];
+  if (lockedList.includes(skinId)) return false;
+  const grantedList = Array.isArray(user.grantedSkins) ? user.grantedSkins : [];
+  if (grantedList.includes(skinId)) return true;
+  if (Array.isArray(user.unlockedBackgrounds) && user.unlockedBackgrounds.includes(skinId)) return true;
+  if (BACKGROUND_SKIN_IDS.has(skinId)) return false;
+  return isSkinNaturallyUnlockedForUser(skinId, user);
+}
+
+/**
+ * Once a player's 7-day Pirate Shop Token expires, cleanly revert any equipped
+ * skin/pipe/background that they do not permanently/naturally own.
+ */
+function reconcileExpiredPirateTokenSkins(user, now = Date.now()) {
+  if (!user) return false;
+  const exp = Number(user.pirateTokenExpiresAt) || 0;
+  if (exp <= 0 || now < exp) return false;
+  if ((Number(user.pirateTokenReconciledAt) || 0) >= exp) return false;
+
+  let changed = false;
+  if (user.selectedSkin && user.selectedSkin !== 'classic' && !isSkinPermanentlyUnlockedForUser(user.selectedSkin, user)) {
+    user.selectedSkin = 'classic';
+    changed = true;
+  }
+  if (user.selectedPipeSkin && user.selectedPipeSkin !== 'classic_pipe' && !isSkinPermanentlyUnlockedForUser(user.selectedPipeSkin, user)) {
+    user.selectedPipeSkin = 'classic_pipe';
+    changed = true;
+  }
+  if (user.selectedBackground && user.selectedBackground !== 'bg_classic' && !isSkinPermanentlyUnlockedForUser(user.selectedBackground, user)) {
+    user.selectedBackground = 'bg_classic';
+    changed = true;
+  }
+  user.pirateTokenReconciledAt = exp;
+  if (changed) {
+    user.cosmeticsVersion = (Number(user.cosmeticsVersion) || 0) + 1;
+    saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
+  }
+  return changed;
+}
+
+function grantPirateShopToken(user, options = {}) {
+  if (!user) return null;
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const base = Math.max(now, Number(user.pirateTokenExpiresAt) || 0);
+  user.pirateTokenExpiresAt = base + PIRATE_TOKEN_DURATION_MS;
+  user.pirateTokenCount = (Number(user.pirateTokenCount) || 0) + 1;
+  user.pirateTokenLastWonAt = now;
+  user.pirateTokenPendingAnimation = true;
+  user.cosmeticsVersion = (Number(user.cosmeticsVersion) || 0) + 1;
+
+  const pipeSuffix = options.pipeNumber ? ` on pipe #${options.pipeNumber}` : '';
+  const sourceTag = options.source === 'admin' ? ' (Admin Grant)' : ` (1/${PIRATE_TOKEN_ODDS_DENOM.toLocaleString()} drop${pipeSuffix})`;
+  logDatabaseEvent(
+    'PIRATE_SHOP_TOKEN_WON',
+    user.username,
+    `🏴‍☠️ JACKPOT! ${user.username} got the PIRATE SHOP TOKEN${sourceTag} — EVERY SKIN unlocked for 7 days!`,
+    {
+      pirateTokenExpiresAt: user.pirateTokenExpiresAt,
+      pirateTokenCount: user.pirateTokenCount,
+      pipeNumber: options.pipeNumber || 0
+    }
+  );
+  if (!options.silentChat) {
+    try {
+      addChatMessage({
+        type: 'system',
+        subtype: 'top1',
+        tagLabel: '🏴‍☠️ 1/50,000 PIRATE SHOP TOKEN',
+        leaderboardType: 'pirate',
+        username: 'Pirate Captain',
+        avatar: '🏴‍☠️',
+        text: `🏴‍☠️ JACKPOT!! ${user.username} discovered the 1-in-50,000 PIRATE SHOP TOKEN${pipeSuffix} and unlocked EVERY SKIN for 7 DAYS!`
+      });
+    } catch (_) {}
+  }
+  saveDatabase(false, { urgent: true, skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
+  return {
+    won: true,
+    pipeNumber: options.pipeNumber || 0,
+    pirateTokenExpiresAt: user.pirateTokenExpiresAt,
+    pirateTokenCount: user.pirateTokenCount
+  };
+}
+
+/**
+ * Server-authoritative 1-in-50,000 per-pipe roll for the Fortnite-style Pirate Shop Token.
+ * Rolls independently once for every verified pipe passed in a completed run.
+ */
+function rollPirateShopTokenForPipes(user, pipesPassed, options = {}) {
+  const cleanPipes = Math.max(0, Math.min(5000, Math.floor(Number(pipesPassed) || 0)));
+  if (!user || cleanPipes <= 0) {
+    return {
+      won: false,
+      pipeNumber: 0,
+      pirateTokenExpiresAt: Number(user && user.pirateTokenExpiresAt) || 0,
+      pirateTokenCount: Number(user && user.pirateTokenCount) || 0
+    };
+  }
+  const rollFn = typeof options.rollFn === 'function'
+    ? options.rollFn
+    : (denom) => crypto.randomInt(denom);
+  for (let i = 1; i <= cleanPipes; i++) {
+    if (rollFn(PIRATE_TOKEN_ODDS_DENOM) === 0) {
+      return grantPirateShopToken(user, { ...options, pipeNumber: i });
+    }
+  }
+  return {
+    won: false,
+    pipeNumber: 0,
+    pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
+    pirateTokenCount: Number(user.pirateTokenCount) || 0
+  };
+}
+
 /**
  * Validates whether a specific bird or pipe skin is unlocked for a user based on their current records,
- * admin-granted status, or admin-locked status.
+ * active 7-day Pirate Shop Token, admin-granted status, or admin-locked status.
  */
 function isSkinUnlockedForUser(skinId, user) {
   if (!skinId || skinId === 'classic' || skinId === 'classic_pipe' || skinId === 'bg_classic') return true;
   if (!user) return false;
 
+  reconcileExpiredPirateTokenSkins(user);
+
   // 1. Admin-locked skins are strictly locked
   const lockedList = Array.isArray(user.adminLockedSkins) ? user.adminLockedSkins : [];
   if (lockedList.includes(skinId)) return false;
+
+  // 1.5. Active 7-day Pirate Shop Token unlocks EVERY bird, pipe & background skin!
+  if (hasActivePirateToken(user)) return true;
 
   // 2. Admin-granted skins are always unlocked
   const grantedList = Array.isArray(user.grantedSkins) ? user.grantedSkins : [];
@@ -4737,8 +4867,14 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
   const validImageUrl = (s) => (
     typeof s === 'string' &&
     s.length >= 32 &&
-    s.length <= 4800000 &&
+    s.length <= 5200000 &&
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)
+  );
+  const validVideoDataUrl = (s) => (
+    typeof s === 'string' &&
+    s.length >= 64 &&
+    s.length <= 13500000 &&
+    /^data:video\/(mp4|webm|ogg|quicktime)(?:;[a-z0-9=._,\s-]+)*;base64,[A-Za-z0-9+/=]+$/i.test(s)
   );
 
   if (mediaType === 'draw') {
@@ -4747,7 +4883,7 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
     }
     const img = payload.imageDataUrl;
     if (!validImageUrl(img)) {
-      throw new Error('Invalid or oversized drawing image (must be PNG/JPG/WebP under 3.5 MB).');
+      throw new Error('Invalid or oversized drawing image (must be PNG/JPG/WebP under 3.8 MB).');
     }
     user.customBackgroundDrawing = img;
     user.customBgUpdatedAt = now;
@@ -4772,7 +4908,7 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
     }
     const img = payload.imageDataUrl;
     if (!validImageUrl(img)) {
-      throw new Error('Invalid or oversized image file (must be compressed PNG/JPG/WebP under 1.3 MB).');
+      throw new Error('Invalid or oversized image file (must be PNG/JPG/WebP under 3.8 MB).');
     }
     user.customBackgroundImage = img;
     user.customBgUpdatedAt = now;
@@ -4780,7 +4916,7 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
     if (payload.autoEquip !== false) {
       user.selectedBackground = 'bg_custom_image';
     }
-    logDatabaseEvent('CUSTOM_BG_UPLOAD', user.username, `🖼️ ${user.username} uploaded a Custom Picture Background!`);
+    logDatabaseEvent('CUSTOM_BG_UPLOAD', user.username, `🖼️ ${user.username} uploaded a Full HD Custom Picture Background!`);
     saveDatabase(false);
     return {
       ok: true,
@@ -4791,12 +4927,73 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
     };
   }
 
-  // Video -> up to 60 smooth 30 FPS frames
+  // Video -> Real HD trimmed video clip (up to 30 seconds) OR legacy frame array
   if (!isSkinUnlockedForUser('bg_custom_video', user)) {
-    throw new Error('You must unlock "Custom Video (30 FPS Loop)" (0.1% drop in the 1000 🪙 Case) first!');
+    throw new Error('You must unlock "Custom Video (HD 30s Loop)" (0.1% drop in the 1000 🪙 Case) first!');
   }
+
+  if (typeof payload.videoDataUrl === 'string' && payload.videoDataUrl.length > 0) {
+    if (!validVideoDataUrl(payload.videoDataUrl)) {
+      throw new Error('Invalid or oversized video file (must be MP4/WebM under 9.5 MB after trimming/compression).');
+    }
+    const rawStart = Math.max(0, Number(payload.startSec) || 0);
+    const rawSourceDur = Number(payload.sourceDurationSec || payload.durationSec);
+    const rawEnd = Number(payload.endSec);
+    const sourceDurationSec = (Number.isFinite(rawSourceDur) && rawSourceDur > 0.1)
+      ? Math.min(36000, rawSourceDur)
+      : ((Number.isFinite(rawEnd) && rawEnd > rawStart) ? rawEnd : Math.min(30, rawStart + 30));
+    const endSec = (Number.isFinite(rawEnd) && rawEnd > rawStart)
+      ? Math.min(sourceDurationSec, rawEnd)
+      : Math.min(sourceDurationSec, rawStart + 30);
+    const clipDurationSec = Number(Math.max(0, endSec - rawStart).toFixed(2));
+    if (clipDurationSec < 0.2) {
+      throw new Error('Selected video clip must be at least 0.2 seconds long.');
+    }
+    if (clipDurationSec > 30.25) {
+      throw new Error('Custom video clips can be at most 30 seconds long. Please trim a section up to 30s.');
+    }
+
+    const poster = (typeof payload.poster === 'string' && validImageUrl(payload.poster)) ? payload.poster : null;
+    const width = Math.max(0, Math.min(3840, Math.round(Number(payload.width) || 0)));
+    const height = Math.max(0, Math.min(2160, Math.round(Number(payload.height) || 0)));
+
+    user.customBackgroundVideo = {
+      format: 'video',
+      videoDataUrl: payload.videoDataUrl,
+      poster,
+      startSec: Number(rawStart.toFixed(2)),
+      endSec: Number(endSec.toFixed(2)),
+      clipDurationSec,
+      sourceDurationSec: Number(sourceDurationSec.toFixed(2)),
+      width,
+      height,
+      updatedAt: now
+    };
+    user.customBgUpdatedAt = now;
+    user.cosmeticsVersion = (Number(user.cosmeticsVersion) || 0) + 1;
+    if (payload.autoEquip !== false) {
+      user.selectedBackground = 'bg_custom_video';
+    }
+    logDatabaseEvent(
+      'CUSTOM_BG_UPLOAD',
+      user.username,
+      `🎬 ${user.username} uploaded a HD Custom Video Background (${clipDurationSec}s${width && height ? `, ${width}×${height}` : ''})!`
+    );
+    saveDatabase(false);
+    return {
+      ok: true,
+      mediaType: 'video',
+      format: 'video',
+      clipDurationSec,
+      selectedBackground: user.selectedBackground,
+      customBackgroundVideo: user.customBackgroundVideo,
+      customBgUpdatedAt: user.customBgUpdatedAt
+    };
+  }
+
+  // Legacy frame-loop fallback (up to 60 frames)
   if (!Array.isArray(payload.frames) || payload.frames.length === 0) {
-    throw new Error('Video frame extraction produced no frames. Please pick another video file.');
+    throw new Error('No valid video clip received. Please pick an MP4 or WebM video file.');
   }
   const cappedFrames = payload.frames.slice(0, 60).filter(f => validImageUrl(f));
   if (cappedFrames.length === 0) {
@@ -4804,7 +5001,7 @@ function saveUserCustomBackgroundMedia(username, payload = {}) {
   }
   const totalChars = cappedFrames.reduce((sum, f) => sum + f.length, 0);
   if (totalChars > 6800000) {
-    throw new Error('Extracted 30 FPS video exceeds maximum compressed size. Please try a shorter/smaller clip.');
+    throw new Error('Extracted video exceeds maximum compressed size. Please try a shorter/smaller clip.');
   }
 
   user.customBackgroundVideo = {
@@ -6189,6 +6386,12 @@ module.exports = {
   pruneBackups,
   isSkinUnlockedForUser,
   isSkinNaturallyUnlockedForUser,
+  PIRATE_TOKEN_ODDS_DENOM,
+  PIRATE_TOKEN_DURATION_MS,
+  hasActivePirateToken,
+  reconcileExpiredPirateTokenSkins,
+  grantPirateShopToken,
+  rollPirateShopTokenForPipes,
   settleCompletedLeaderboardPeriods,
   getUserActiveAllTimeLbSkins,
   getUserAllTimePlacements,
