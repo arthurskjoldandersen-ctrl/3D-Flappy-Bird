@@ -437,10 +437,15 @@ class ChatManager {
       this.feedbackModalEl.querySelectorAll('.feedback-cat-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
-          this.feedbackCategory = btn.getAttribute('data-cat') || 'suggestion';
-          this.feedbackModalEl.querySelectorAll('.feedback-cat-btn').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
+          this.setFeedbackCategory(btn.getAttribute('data-cat') || 'suggestion');
         });
+      });
+    }
+    const suggestNewGameBtn = document.getElementById('btn-suggest-new-game');
+    if (suggestNewGameBtn) {
+      suggestNewGameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openFeedbackModal('new_game');
       });
     }
     if (this.feedbackMsgInput) {
@@ -1506,10 +1511,32 @@ class ChatManager {
   // ==========================================================================
   // PLAYER FEEDBACK & UPDATE SUGGESTIONS MODAL
   // ==========================================================================
-  openFeedbackModal() {
+  setFeedbackCategory(cat = 'suggestion') {
+    const clean = ['new_game', 'suggestion', 'bug', 'feedback'].includes(cat) ? cat : 'suggestion';
+    this.feedbackCategory = clean;
+    if (this.feedbackModalEl) {
+      this.feedbackModalEl.querySelectorAll('.feedback-cat-btn').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-cat') === clean);
+      });
+    }
+    if (this.feedbackMsgInput) {
+      this.feedbackMsgInput.placeholder = clean === 'new_game'
+        ? 'Pitch an idea for a brand-new game we should build next! (e.g. game type, multiplayer mode, theme, mechanics)'
+        : 'Write your update suggestion or feedback here... (e.g. new gamemode idea, skin suggestion, bug details)';
+    }
+  }
+
+  openFeedbackModal(presetCategory = null) {
     if (this.isPlayerInActiveRun()) return;
     if (!this.feedbackModalEl) return;
     this.feedbackModalOpen = true;
+    this.setFeedbackCategory(presetCategory || 'suggestion');
+    const titleEl = document.getElementById('feedback-modal-title');
+    if (titleEl) {
+      titleEl.textContent = presetCategory === 'new_game'
+        ? '🎮 Suggest a Brand-New Game!'
+        : 'Feedback & Update Suggestions';
+    }
     const sender = this.game?.currentUser?.username || document.getElementById('hud-username')?.textContent || 'Guest';
     if (this.feedbackSenderNameEl) {
       this.feedbackSenderNameEl.textContent = sender;

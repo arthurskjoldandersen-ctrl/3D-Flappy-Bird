@@ -5871,7 +5871,7 @@ function addFeedbackSubmission({ username, category, message }) {
   if (!cleanMsg || cleanMsg.length < 3) {
     throw new Error('Please write at least 3 characters of feedback or an update suggestion.');
   }
-  const allowedCats = ['suggestion', 'bug', 'feedback'];
+  const allowedCats = ['new_game', 'suggestion', 'bug', 'feedback'];
   const cleanCat = allowedCats.includes(String(category || '').toLowerCase())
     ? String(category).toLowerCase()
     : 'suggestion';

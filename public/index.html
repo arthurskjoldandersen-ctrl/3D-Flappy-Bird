@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
   <!-- Modular Stylesheets -->
   <link rel="stylesheet" href="/css/main.css" />
-  <link rel="stylesheet" href="/css/themes.css?v=20261201" />
+  <link rel="stylesheet" href="/css/themes.css?v=20261206" />
 </head>
 <body class="theme-dark">
   <!-- 3D WebGL Viewport -->
@@ -289,6 +289,16 @@
 
       <!-- VIEW 1: SPACIOUS 3D LOBBY WITH COMMAND DECK -->
       <div id="view-lobby" class="hub-view-panel active-view">
+        <div class="lobby-updates-paused-banner" id="lobby-updates-paused-banner" role="status">
+          <div class="lobby-updates-paused-left">
+            <span class="lobby-updates-paused-icon" aria-hidden="true">📢</span>
+            <div class="lobby-updates-paused-copy">
+              <strong>No More Updates Right Now — Game Stays Open!</strong>
+              <span>3D Flappy Bird is not receiving new updates right now, but it is <strong>NOT shutting down</strong> and will remain open to play!</span>
+            </div>
+          </div>
+          <button type="button" class="lobby-new-game-btn" id="btn-suggest-new-game">🎮 Suggest a New Game Idea</button>
+        </div>
         <div class="pirate-pass-banner" id="pirate-pass-lobby-banner" style="display:none;">
           <div class="pirate-pass-banner-left">
             <span class="pirate-pass-skull">🏴‍☠️</span>
@@ -1827,6 +1837,7 @@
 
       <form id="feedback-modal-form" class="feedback-modal-body">
         <div class="feedback-category-row" id="feedback-category-row">
+          <button type="button" class="feedback-cat-btn" data-cat="new_game">🎮 New Game Idea</button>
           <button type="button" class="feedback-cat-btn active" data-cat="suggestion">✨ Update Idea</button>
           <button type="button" class="feedback-cat-btn" data-cat="bug">🐛 Bug Report</button>
           <button type="button" class="feedback-cat-btn" data-cat="feedback">💬 General Feedback</button>
@@ -2147,7 +2158,7 @@
   <script src="/js/textures.js"></script>
   <script src="/js/ui-views.js?v=20261201"></script>
   <script src="/js/models-3d.js?v=20261126b"></script>
-  <script src="/js/chat.js?v=20261126b"></script>
+  <script src="/js/chat.js?v=20261206"></script>
   <script src="/js/game.js?v=20261201"></script>
 </body>
 </html>
