@@ -1947,11 +1947,19 @@
             if (typeof verifyRes.pirateTokenCount === 'number') {
               this.currentUser.pirateTokenCount = verifyRes.pirateTokenCount;
             }
+            if (verifyRes.pirateTokenLastDifficulty) {
+              this.currentUser.pirateTokenLastDifficulty = verifyRes.pirateTokenLastDifficulty;
+            }
+            if (typeof verifyRes.pirateTokenLastOddsDenom === 'number' && verifyRes.pirateTokenLastOddsDenom > 0) {
+              this.currentUser.pirateTokenLastOddsDenom = verifyRes.pirateTokenLastOddsDenom;
+            }
             if (verifyRes.pirateTokenWon) {
               this.currentUser.pirateTokenPendingAnimation = true;
               this._pendingPirateTokenReveal = {
                 expiresAt: verifyRes.pirateTokenExpiresAt || (Date.now() + 7 * 24 * 60 * 60 * 1000),
-                pipeNumber: verifyRes.pirateTokenPipe || 0
+                pipeNumber: verifyRes.pirateTokenPipe || 0,
+                difficulty: verifyRes.pirateTokenDifficulty || diffKey,
+                oddsDenom: Number(verifyRes.pirateTokenOddsDenom) || 0
               };
               if (typeof this.updatePiratePassBanners === 'function') {
                 this.updatePiratePassBanners();
@@ -2307,7 +2315,8 @@
                 if (statusPill) {
                   statusPill.className = 'anticheat-status verified';
                   if (verifyRes.pirateTokenWon) {
-                    statusPill.textContent = '🏴‍☠️ 1/50,000 PIRATE SHOP TOKEN FOUND! Return to Lobby to reveal & claim 7 days of ALL SKINS!';
+                    const pOdds = Number(verifyRes.pirateTokenOddsDenom) || ({ easy: 35000, medium: 30000, hard: 25000, extreme: 20000 }[diffKey] || 35000);
+                    statusPill.textContent = `🏴‍☠️ 1/${pOdds.toLocaleString('en-US')} PIRATE SHOP TOKEN FOUND! Return to Lobby to reveal & claim 7 days of ALL SKINS!`;
                   } else if (verifyRes.autoHidden) {
                     statusPill.textContent = `🛡️ Verified (${finalTicks} ticks) • 🕒 Weekend / Off-Hours — Saved & Hidden from Leaderboard`;
                   } else if (verifyRes.timeframePlacements) {
@@ -4507,9 +4516,15 @@
               }
               if (this.currentUser && rr.pirateTokenWon) {
                 this.currentUser.pirateTokenPendingAnimation = true;
+                if (rr.pirateTokenDifficulty) this.currentUser.pirateTokenLastDifficulty = rr.pirateTokenDifficulty;
+                if (typeof rr.pirateTokenOddsDenom === 'number' && rr.pirateTokenOddsDenom > 0) {
+                  this.currentUser.pirateTokenLastOddsDenom = rr.pirateTokenOddsDenom;
+                }
                 this._pendingPirateTokenReveal = {
                   expiresAt: rr.pirateTokenExpiresAt || (Date.now() + 7 * 24 * 60 * 60 * 1000),
-                  pipeNumber: rr.pirateTokenPipe || 0
+                  pipeNumber: rr.pirateTokenPipe || 0,
+                  difficulty: rr.pirateTokenDifficulty || rr.difficulty || '',
+                  oddsDenom: Number(rr.pirateTokenOddsDenom) || 0
                 };
                 if (typeof this.updatePiratePassBanners === 'function') {
                   this.updatePiratePassBanners();

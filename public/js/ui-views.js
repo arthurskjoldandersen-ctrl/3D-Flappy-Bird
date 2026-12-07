@@ -659,7 +659,9 @@ class FlappyBirdUIAndProgression {
               e.stopPropagation();
               this.showPirateShopTokenAnimation({
                 isReplay: true,
-                expiresAt: Number(this.currentUser && this.currentUser.pirateTokenExpiresAt) || 0
+                expiresAt: Number(this.currentUser && this.currentUser.pirateTokenExpiresAt) || 0,
+                difficulty: (this.currentUser && this.currentUser.pirateTokenLastDifficulty) || '',
+                oddsDenom: Number(this.currentUser && this.currentUser.pirateTokenLastOddsDenom) || 0
               });
             });
           }
@@ -695,12 +697,33 @@ class FlappyBirdUIAndProgression {
           const isReplay = Boolean(options && options.isReplay);
           const pipeNumber = Number(options && options.pipeNumber) || 0;
           const expiresAt = Number(options && options.expiresAt) || Number(this.currentUser && this.currentUser.pirateTokenExpiresAt) || (Date.now() + 7 * 24 * 60 * 60 * 1000);
+          const diffOddsMap = { easy: 35000, medium: 30000, hard: 25000, extreme: 20000 };
+          const rawDiff = String((options && options.difficulty) || (this.currentUser && this.currentUser.pirateTokenLastDifficulty) || '').trim().toLowerCase();
+          const diffKey = Object.prototype.hasOwnProperty.call(diffOddsMap, rawDiff) ? rawDiff : '';
+          const oddsDenom = Number(options && options.oddsDenom)
+            || Number(this.currentUser && this.currentUser.pirateTokenLastOddsDenom)
+            || (diffKey ? diffOddsMap[diffKey] : 0);
+          const oddsStr = oddsDenom > 0 ? oddsDenom.toLocaleString('en-US') : '';
+          const diffLabel = diffKey ? (diffKey.charAt(0).toUpperCase() + diffKey.slice(1)) : '';
+
+          const stampEl = document.getElementById('pirate-rarity-stamp');
+          if (stampEl) {
+            if (oddsStr && diffLabel) {
+              stampEl.textContent = `☠️ ULTRA-RARE 1 IN ${oddsStr} ${diffLabel.toUpperCase()} PIPE DROP ☠️`;
+            } else if (oddsStr) {
+              stampEl.textContent = `☠️ ULTRA-RARE 1 IN ${oddsStr} PIPE DROP ☠️`;
+            } else {
+              stampEl.textContent = '☠️ ULTRA-RARE PIRATE PIPE DROP ☠️';
+            }
+          }
 
           const subtitleEl = document.getElementById('pirate-token-subtitle');
           if (subtitleEl) {
+            const oddsPhrase = oddsStr ? `1-in-${oddsStr} ` : 'legendary ';
+            const modePhrase = diffLabel ? ` in ${diffLabel}` : '';
             subtitleEl.textContent = pipeNumber > 0
-              ? `Ahoy! You hit the 1-in-50,000 Pirate Shop Token on Pipe #${pipeNumber}!`
-              : 'Ahoy! You discovered the legendary 1-in-50,000 Pirate Shop Token!';
+              ? `Ahoy! You hit the ${oddsPhrase}Pirate Shop Token${modePhrase} on Pipe #${pipeNumber}!`
+              : `Ahoy! You discovered the ${oddsPhrase}Pirate Shop Token${modePhrase}!`;
           }
           const expiryEl = document.getElementById('pirate-reveal-expiry-text');
           if (expiryEl) {
@@ -802,7 +825,13 @@ class FlappyBirdUIAndProgression {
           if (this._pirateRevealTimer) clearTimeout(this._pirateRevealTimer);
           const revealOpts = pendingLocal
             ? { ...pendingLocal, isReplay: false }
-            : { expiresAt: Number(this.currentUser.pirateTokenExpiresAt) || 0, pipeNumber: 0, isReplay: false };
+            : {
+              expiresAt: Number(this.currentUser.pirateTokenExpiresAt) || 0,
+              pipeNumber: 0,
+              difficulty: this.currentUser.pirateTokenLastDifficulty || '',
+              oddsDenom: Number(this.currentUser.pirateTokenLastOddsDenom) || 0,
+              isReplay: false
+            };
           this._pirateRevealTimer = setTimeout(() => {
             this._pirateRevealTimer = null;
             if (typeof GAME_STATE !== 'undefined' && this.state !== GAME_STATE.START) return;
@@ -7227,6 +7256,12 @@ class FlappyBirdUIAndProgression {
           }
           if (typeof userSync.pirateTokenCount === 'number') {
             this.currentUser.pirateTokenCount = userSync.pirateTokenCount;
+          }
+          if (userSync.pirateTokenLastDifficulty) {
+            this.currentUser.pirateTokenLastDifficulty = userSync.pirateTokenLastDifficulty;
+          }
+          if (typeof userSync.pirateTokenLastOddsDenom === 'number' && userSync.pirateTokenLastOddsDenom > 0) {
+            this.currentUser.pirateTokenLastOddsDenom = userSync.pirateTokenLastOddsDenom;
           }
           if (userSync.pirateTokenPendingAnimation) {
             this.currentUser.pirateTokenPendingAnimation = true;

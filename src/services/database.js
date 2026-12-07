@@ -37,6 +37,30 @@ let cfFlushUrgent = false;
 let cfLastFlushAt = 0;
 const CF_DEFERRED_FLUSH_INTERVAL_MS = 30 * 1000;
 
+/**
+ * Centralized storage retention limits — keeps database JSON files small enough
+ * for fast GitHub pushes & Cloudflare Workers Free Tier without losing any
+ * player accounts, personal bests, or Top 100 / Weekly / Daily leaderboard entries.
+ */
+const DB_RETENTION_LIMITS = {
+  maxTopVisibleAllTimePerMode: 100, // Always preserve the entire public All-Time Top 100 leaderboard
+  maxTopVisibleWeeklyPerMode: 50,   // Preserve Top 50 visible runs in the active Weekly window
+  maxTopVisibleDailyPerMode: 50,    // Preserve Top 50 visible runs in the active Daily window
+  maxHistoricalRunsPerPlayer: 3,    // Keep each player's #1 PB + top 3 visible runs per mode (was 100!)
+  maxWeeklyRunsPerPlayer: 3,        // Keep up to top 3 visible runs per player in the active Weekly window
+  maxDailyRunsPerPlayer: 3,         // Keep up to top 3 visible runs per player in the active Daily window
+  maxTotalRunsPerMode: 350,         // Hard cap per mode (max 1,400 runs across all 4 modes instead of 11,500+)
+  maxActivityFeed: 80,              // Was 250
+  maxLoginHistory: 100,             // Was 500
+  maxUserLoginHistory: 10,          // Was 50
+  maxOverviewLoginHistory: 10,      // Was 30
+  maxChatMessages: 100,             // Was 200
+  maxDuelMatchHistory: 100,         // Was 500
+  maxDuelHighScores: 100,           // Was 200
+  maxFeedbackSubmissions: 150,      // Was 300
+  maxBackups: 1                     // Was 3 (keep only 1 latest local backup snapshot)
+};
+
 const ROOT_DATA_DIR = IS_CF_WORKER ? '/data' : path.join(__dirname, '..', '..', 'data');
 const DATA_DIR = (!IS_CF_WORKER && process.env.DATA_DIR) ? path.resolve(process.env.DATA_DIR) : ROOT_DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, 'db.json');
@@ -329,8 +353,19 @@ function isSkinNaturallyUnlockedForUser(skinId, user) {
   return false;
 }
 
-const PIRATE_TOKEN_ODDS_DENOM = 50000;
+const PIRATE_TOKEN_ODDS_BY_DIFFICULTY = {
+  easy: 35000,
+  medium: 30000,
+  hard: 25000,
+  extreme: 20000
+};
+const PIRATE_TOKEN_ODDS_DENOM = PIRATE_TOKEN_ODDS_BY_DIFFICULTY.easy;
 const PIRATE_TOKEN_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 full days
+
+function getPirateTokenOddsDenom(difficulty) {
+  const key = String(difficulty || '').trim().toLowerCase();
+  return PIRATE_TOKEN_ODDS_BY_DIFFICULTY[key] || PIRATE_TOKEN_ODDS_DENOM;
+}
 
 function hasActivePirateToken(user, now = Date.now()) {
   if (!user) return false;
@@ -383,15 +418,25 @@ function reconcileExpiredPirateTokenSkins(user, now = Date.now()) {
 function grantPirateShopToken(user, options = {}) {
   if (!user) return null;
   const now = typeof options.now === 'number' ? options.now : Date.now();
+  const rawDiff = typeof options.difficulty === 'string' ? options.difficulty.trim().toLowerCase() : '';
+  const diffKey = Object.prototype.hasOwnProperty.call(PIRATE_TOKEN_ODDS_BY_DIFFICULTY, rawDiff) ? rawDiff : '';
+  const oddsDenom = Math.max(1, Math.floor(Number(options.oddsDenom) || getPirateTokenOddsDenom(diffKey)));
+  const diffLabel = diffKey ? (diffKey.charAt(0).toUpperCase() + diffKey.slice(1)) : '';
   const base = Math.max(now, Number(user.pirateTokenExpiresAt) || 0);
   user.pirateTokenExpiresAt = base + PIRATE_TOKEN_DURATION_MS;
   user.pirateTokenCount = (Number(user.pirateTokenCount) || 0) + 1;
   user.pirateTokenLastWonAt = now;
+  user.pirateTokenLastDifficulty = diffKey || null;
+  user.pirateTokenLastOddsDenom = oddsDenom;
   user.pirateTokenPendingAnimation = true;
   user.cosmeticsVersion = (Number(user.cosmeticsVersion) || 0) + 1;
 
   const pipeSuffix = options.pipeNumber ? ` on pipe #${options.pipeNumber}` : '';
-  const sourceTag = options.source === 'admin' ? ' (Admin Grant)' : ` (1/${PIRATE_TOKEN_ODDS_DENOM.toLocaleString()} drop${pipeSuffix})`;
+  const diffSuffix = diffLabel ? ` in ${diffLabel}` : '';
+  const oddsStr = oddsDenom.toLocaleString('en-US');
+  const sourceTag = options.source === 'admin'
+    ? ' (Admin Grant)'
+    : ` (1/${oddsStr}${diffSuffix} drop${pipeSuffix})`;
   logDatabaseEvent(
     'PIRATE_SHOP_TOKEN_WON',
     user.username,
@@ -399,7 +444,9 @@ function grantPirateShopToken(user, options = {}) {
     {
       pirateTokenExpiresAt: user.pirateTokenExpiresAt,
       pirateTokenCount: user.pirateTokenCount,
-      pipeNumber: options.pipeNumber || 0
+      pipeNumber: options.pipeNumber || 0,
+      difficulty: diffKey || null,
+      oddsDenom
     }
   );
   if (!options.silentChat) {
@@ -407,11 +454,11 @@ function grantPirateShopToken(user, options = {}) {
       addChatMessage({
         type: 'system',
         subtype: 'top1',
-        tagLabel: '🏴‍☠️ 1/50,000 PIRATE SHOP TOKEN',
+        tagLabel: `🏴‍☠️ 1/${oddsStr} PIRATE SHOP TOKEN`,
         leaderboardType: 'pirate',
         username: 'Pirate Captain',
         avatar: '🏴‍☠️',
-        text: `🏴‍☠️ JACKPOT!! ${user.username} discovered the 1-in-50,000 PIRATE SHOP TOKEN${pipeSuffix} and unlocked EVERY SKIN for 7 DAYS!`
+        text: `🏴‍☠️ JACKPOT!! ${user.username} discovered the 1-in-${oddsStr} PIRATE SHOP TOKEN${diffSuffix}${pipeSuffix} and unlocked EVERY SKIN for 7 DAYS!`
       });
     } catch (_) {}
   }
@@ -419,21 +466,33 @@ function grantPirateShopToken(user, options = {}) {
   return {
     won: true,
     pipeNumber: options.pipeNumber || 0,
+    difficulty: diffKey || null,
+    oddsDenom,
     pirateTokenExpiresAt: user.pirateTokenExpiresAt,
     pirateTokenCount: user.pirateTokenCount
   };
 }
 
 /**
- * Server-authoritative 1-in-50,000 per-pipe roll for the Fortnite-style Pirate Shop Token.
+ * Server-authoritative per-pipe roll for the Fortnite-style Pirate Shop Token.
+ * Base drop odds per pipe scale by difficulty:
+ *   - Easy:    1 / 35,000
+ *   - Medium:  1 / 30,000
+ *   - Hard:    1 / 25,000
+ *   - Extreme: 1 / 20,000
  * Rolls independently once for every verified pipe passed in a completed run.
  */
 function rollPirateShopTokenForPipes(user, pipesPassed, options = {}) {
   const cleanPipes = Math.max(0, Math.min(5000, Math.floor(Number(pipesPassed) || 0)));
+  const rawDiff = typeof options.difficulty === 'string' ? options.difficulty.trim().toLowerCase() : '';
+  const diffKey = Object.prototype.hasOwnProperty.call(PIRATE_TOKEN_ODDS_BY_DIFFICULTY, rawDiff) ? rawDiff : '';
+  const oddsDenom = Math.max(1, Math.floor(Number(options.oddsDenom) || getPirateTokenOddsDenom(diffKey)));
   if (!user || cleanPipes <= 0) {
     return {
       won: false,
       pipeNumber: 0,
+      difficulty: diffKey || null,
+      oddsDenom,
       pirateTokenExpiresAt: Number(user && user.pirateTokenExpiresAt) || 0,
       pirateTokenCount: Number(user && user.pirateTokenCount) || 0
     };
@@ -442,13 +501,15 @@ function rollPirateShopTokenForPipes(user, pipesPassed, options = {}) {
     ? options.rollFn
     : (denom) => crypto.randomInt(denom);
   for (let i = 1; i <= cleanPipes; i++) {
-    if (rollFn(PIRATE_TOKEN_ODDS_DENOM) === 0) {
-      return grantPirateShopToken(user, { ...options, pipeNumber: i });
+    if (rollFn(oddsDenom) === 0) {
+      return grantPirateShopToken(user, { ...options, pipeNumber: i, difficulty: diffKey || options.difficulty, oddsDenom });
     }
   }
   return {
     won: false,
     pipeNumber: 0,
+    difficulty: diffKey || null,
+    oddsDenom,
     pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
     pirateTokenCount: Number(user.pirateTokenCount) || 0
   };
@@ -487,10 +548,10 @@ function isSkinUnlockedForUser(skinId, user) {
 }
 
 /**
- * Automatically maintains at most `maxBackups` (default 3) latest backup snapshots in `data/backups/`.
+ * Automatically maintains at most `maxBackups` (default 1) latest backup snapshot in `data/backups/`.
  * Any older backups are safely removed to prevent storage accumulation.
  */
-function pruneBackups(maxBackups = 3) {
+function pruneBackups(maxBackups = DB_RETENTION_LIMITS.maxBackups) {
   try {
     if (!fs.existsSync(BACKUPS_DIR)) return;
     const backupFiles = fs.readdirSync(BACKUPS_DIR)
@@ -1078,8 +1139,8 @@ function logDatabaseEvent(type, username, message, details = {}) {
   };
 
   db.activityFeed.unshift(entry);
-  if (db.activityFeed.length > 250) {
-    db.activityFeed.length = 250;
+  if (db.activityFeed.length > DB_RETENTION_LIMITS.maxActivityFeed) {
+    db.activityFeed.length = DB_RETENTION_LIMITS.maxActivityFeed;
   }
 
   if (!db.databaseStatus || typeof db.databaseStatus !== 'object') {
@@ -1188,6 +1249,153 @@ function recalculateUserBestFromVisibleRuns(username, diff) {
  * If someone manually edited `playerRecordsOverview[username].records` or `users[key].records`
  * in `data/db.json`, this applies those edits and ensures the Top 100 leaderboard reflects them!
  */
+/**
+ * Smart run retention pruner for a single difficulty mode.
+ * Drops low/redundant historical runs & expired off-hours hidden runs while guaranteeing:
+ *  - 100% of the public All-Time Top 100 leaderboard is preserved
+ *  - 100% of active Weekly Top 50 and Daily Top 50 visible runs are preserved
+ *  - Every player's Personal Best (#1) and top 3 visible runs are preserved
+ *  - Admin-overridden hidden runs are preserved
+ *  - Total runs per mode stay within DB_RETENTION_LIMITS.maxTotalRunsPerMode (350)
+ */
+function pruneModeRunsList(rawList, resetBounds = null) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const bounds = resetBounds || getLeaderboardResetBoundaries();
+  const weeklyResetStartMs = (bounds && bounds.weekly && bounds.weekly.currentResetMs) || 0;
+  const dailyResetStartMs = (bounds && bounds.daily && bounds.daily.currentResetMs) || 0;
+
+  const validVisible = [];
+  const adminHidden = [];
+  const seenIds = new Set();
+
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    if (!r || typeof r.score !== 'number' || r.score <= 0 || !r.username) continue;
+    if (r.id) {
+      if (seenIds.has(r.id)) continue;
+      seenIds.add(r.id);
+    }
+    if (r.adminOverride) {
+      r.hidden = Boolean(r.hidden);
+      if (r.hidden) {
+        adminHidden.push(r);
+        continue;
+      }
+    } else if (r.hidden === undefined) {
+      r.hidden = !isWithinDanishWindow(r.createdAt);
+    } else {
+      r.hidden = Boolean(r.hidden);
+    }
+    // Drop non-override off-hours hidden runs — they never appear on any leaderboard or personal best
+    if (r.hidden) continue;
+    validVisible.push(r);
+  }
+
+  // Sort all visible runs by score descending, then earliest achieved first (leaderboard tie-break)
+  validVisible.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  });
+
+  const mustKeep = new Set();
+  const niceToKeep = new Set();
+
+  // 1. Always keep the entire public All-Time Top 100 (excluding banned/over-limit accounts from taking slots)
+  let allTimeSlots = 0;
+  for (let i = 0; i < validVisible.length && allTimeSlots < DB_RETENTION_LIMITS.maxTopVisibleAllTimePerMode; i++) {
+    const r = validVisible[i];
+    const usr = db.users && db.users[String(r.username).toLowerCase()];
+    mustKeep.add(r);
+    if (!usr || (!usr.banned && !usr.overAccountLimit)) {
+      allTimeSlots++;
+    }
+  }
+
+  // 2. Always keep active Weekly Top 50 and Daily Top 50
+  if (weeklyResetStartMs > 0) {
+    let weeklySlots = 0;
+    for (let i = 0; i < validVisible.length && weeklySlots < DB_RETENTION_LIMITS.maxTopVisibleWeeklyPerMode; i++) {
+      const r = validVisible[i];
+      if ((Number(r.createdAt) || 0) >= weeklyResetStartMs) {
+        mustKeep.add(r);
+        weeklySlots++;
+      }
+    }
+  }
+  if (dailyResetStartMs > 0) {
+    let dailySlots = 0;
+    for (let i = 0; i < validVisible.length && dailySlots < DB_RETENTION_LIMITS.maxTopVisibleDailyPerMode; i++) {
+      const r = validVisible[i];
+      if ((Number(r.createdAt) || 0) >= dailyResetStartMs) {
+        mustKeep.add(r);
+        dailySlots++;
+      }
+    }
+  }
+
+  // 3. Per-player retention: ALWAYS keep every player's #1 PB + top 3 historical + top 3 active Weekly/Daily
+  const perPlayerAll = new Map();
+  const perPlayerWeekly = new Map();
+  const perPlayerDaily = new Map();
+  for (let i = 0; i < validVisible.length; i++) {
+    const r = validVisible[i];
+    const uKey = String(r.username).toLowerCase();
+    const cAll = perPlayerAll.get(uKey) || 0;
+    if (cAll === 0) {
+      // Every player's #1 best run is strictly protected
+      mustKeep.add(r);
+      perPlayerAll.set(uKey, 1);
+    } else if (cAll < DB_RETENTION_LIMITS.maxHistoricalRunsPerPlayer) {
+      niceToKeep.add(r);
+      perPlayerAll.set(uKey, cAll + 1);
+    }
+    const createdAt = Number(r.createdAt) || 0;
+    if (weeklyResetStartMs > 0 && createdAt >= weeklyResetStartMs) {
+      const cW = perPlayerWeekly.get(uKey) || 0;
+      if (cW === 0) {
+        mustKeep.add(r);
+        perPlayerWeekly.set(uKey, 1);
+      } else if (cW < DB_RETENTION_LIMITS.maxWeeklyRunsPerPlayer) {
+        niceToKeep.add(r);
+        perPlayerWeekly.set(uKey, cW + 1);
+      }
+    }
+    if (dailyResetStartMs > 0 && createdAt >= dailyResetStartMs) {
+      const cD = perPlayerDaily.get(uKey) || 0;
+      if (cD === 0) {
+        mustKeep.add(r);
+        perPlayerDaily.set(uKey, 1);
+      } else if (cD < DB_RETENTION_LIMITS.maxDailyRunsPerPlayer) {
+        niceToKeep.add(r);
+        perPlayerDaily.set(uKey, cD + 1);
+      }
+    }
+  }
+
+  // 4. Assemble final list respecting hard maxTotalRunsPerMode without ever dropping mustKeep entries
+  const finalList = Array.from(mustKeep);
+  const remainingBudget = Math.max(0, DB_RETENTION_LIMITS.maxTotalRunsPerMode - finalList.length);
+  if (remainingBudget > 0 && niceToKeep.size > 0) {
+    const extras = Array.from(niceToKeep).filter(r => !mustKeep.has(r));
+    extras.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    });
+    for (let i = 0; i < Math.min(remainingBudget, extras.length); i++) {
+      finalList.push(extras[i]);
+    }
+  }
+  for (let i = 0; i < Math.min(25, adminHidden.length); i++) {
+    finalList.push(adminHidden[i]);
+  }
+
+  finalList.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  });
+  return finalList;
+}
+
 function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
   if (!db.users || typeof db.users !== 'object') db.users = {};
   if (!db.runs || typeof db.runs !== 'object') db.runs = { easy: [], medium: [], hard: [], extreme: [] };
@@ -1340,54 +1548,11 @@ function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
   // Settle any completed Daily/Weekly leaderboard periods BEFORE pruning older runs
   settleCompletedLeaderboardPeriods(Date.now(), { saveOnAward: false });
 
-  // 3. Keep the 100 highest runs in each mode from EACH PLAYER + ALL runs from the current Weekly/Daily window!
+  // 3. Prune excess/low historical runs while preserving Top 100 All-Time, active Weekly/Daily, and every player's personal bests!
   const resetBounds = getLeaderboardResetBoundaries();
-  const weeklyResetStartMs = (resetBounds && resetBounds.weekly && resetBounds.weekly.currentResetMs) || 0;
 
   modesToProcess.forEach(diff => {
-    const list = Array.isArray(db.runs[diff]) ? db.runs[diff] : [];
-    const runsByPlayer = new Map();
-    for (let i = 0; i < list.length; i++) {
-      const r = list[i];
-      if (!r || typeof r.score !== 'number' || r.score <= 0 || !r.username) continue;
-      if (r.adminOverride) {
-        r.hidden = Boolean(r.hidden);
-      } else if (r.hidden === undefined) {
-        r.hidden = !isWithinDanishWindow(r.createdAt);
-      } else {
-        r.hidden = Boolean(r.hidden);
-      }
-      const uKey = String(r.username).toLowerCase();
-      let arr = runsByPlayer.get(uKey);
-      if (!arr) {
-        arr = [];
-        runsByPlayer.set(uKey, arr);
-      }
-      arr.push(r);
-    }
-
-    // Keep up to 100 highest all-time runs for EACH PLAYER + preserve ALL runs from the active Weekly/Daily timeframe!
-    const prunedRuns = [];
-    for (const pRuns of runsByPlayer.values()) {
-      pRuns.sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return (b.createdAt || 0) - (a.createdAt || 0);
-      });
-      for (let i = 0; i < pRuns.length; i++) {
-        const item = pRuns[i];
-        if (i < 100 || (weeklyResetStartMs > 0 && (item.createdAt || 0) >= weeklyResetStartMs)) {
-          prunedRuns.push(item);
-        }
-      }
-    }
-
-    // Sort all combined runs across all players by score descending
-    prunedRuns.sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return (a.createdAt || 0) - (b.createdAt || 0);
-    });
-
-    db.runs[diff] = prunedRuns;
+    db.runs[diff] = pruneModeRunsList(db.runs[diff], resetBounds);
   });
 
   // 4. Rebuild `playerRecordsOverview` sorted by highest all-time best score so `db.json` is super easy to inspect & edit
@@ -1465,6 +1630,9 @@ function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
     if (!Array.isArray(u.unlockedBackgrounds)) u.unlockedBackgrounds = [];
     if (!u.selectedBackground || typeof u.selectedBackground !== 'string') u.selectedBackground = 'bg_classic';
     if (!u.loginHistory) u.loginHistory = [];
+    if (u.loginHistory.length > DB_RETENTION_LIMITS.maxUserLoginHistory) {
+      u.loginHistory = u.loginHistory.slice(0, DB_RETENTION_LIMITS.maxUserLoginHistory);
+    }
     if (typeof u.duelElo !== 'number' || Number.isNaN(u.duelElo)) u.duelElo = 1000;
     if (typeof u.duelWins !== 'number' || Number.isNaN(u.duelWins)) u.duelWins = 0;
     if (typeof u.duelLosses !== 'number' || Number.isNaN(u.duelLosses)) u.duelLosses = 0;
@@ -1562,7 +1730,7 @@ function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
       primaryBestUsername: u.primaryBestUsername || u.username,
       clusterRank: Number(u.clusterRank) || 1,
       clusterAccountCount: Number(u.clusterAccountCount) || 1,
-      loginHistory: (u.loginHistory || []).slice(0, 30),
+      loginHistory: (u.loginHistory || []).slice(0, DB_RETENTION_LIMITS.maxOverviewLoginHistory),
       loginCount: u.loginCount || 0,
       lastLoginAtReadable: formatReadableTimestamp(u.lastLoginAt),
       lastNewBestAtReadable: formatReadableTimestamp(latestBestTime),
@@ -1625,7 +1793,24 @@ function syncAndRebuildOverview(fromExternalFileLoad = false, onlyDiff = null) {
   db.duelMatchHighScores = db.duelMatchHighScores
     .filter(e => e && e.username && Number(e.points) > 0)
     .sort((a, b) => (b.points - a.points) || ((a.createdAt || 0) - (b.createdAt || 0)))
-    .slice(0, 200);
+    .slice(0, DB_RETENTION_LIMITS.maxDuelHighScores);
+
+  // Enforce retention caps across log/history collections so db.json stays permanently lightweight
+  if (Array.isArray(db.activityFeed) && db.activityFeed.length > DB_RETENTION_LIMITS.maxActivityFeed) {
+    db.activityFeed = db.activityFeed.slice(0, DB_RETENTION_LIMITS.maxActivityFeed);
+  }
+  if (Array.isArray(db.loginHistory) && db.loginHistory.length > DB_RETENTION_LIMITS.maxLoginHistory) {
+    db.loginHistory = db.loginHistory.slice(0, DB_RETENTION_LIMITS.maxLoginHistory);
+  }
+  if (Array.isArray(db.chatMessages) && db.chatMessages.length > DB_RETENTION_LIMITS.maxChatMessages) {
+    db.chatMessages = db.chatMessages.slice(-DB_RETENTION_LIMITS.maxChatMessages);
+  }
+  if (Array.isArray(db.duelMatchHistory) && db.duelMatchHistory.length > DB_RETENTION_LIMITS.maxDuelMatchHistory) {
+    db.duelMatchHistory = db.duelMatchHistory.slice(0, DB_RETENTION_LIMITS.maxDuelMatchHistory);
+  }
+  if (Array.isArray(db.feedbackSubmissions) && db.feedbackSubmissions.length > DB_RETENTION_LIMITS.maxFeedbackSubmissions) {
+    db.feedbackSubmissions = db.feedbackSubmissions.slice(0, DB_RETENTION_LIMITS.maxFeedbackSubmissions);
+  }
 
   db.playerRecordsOverview = overview;
 
@@ -2048,7 +2233,7 @@ function writeOrderedDbToDisk(forceBackup = false) {
   try {
     isInternalWrite = true;
     lastInternalWriteAt = Date.now();
-    const jsonStr = buildOrderedDbSnapshotString(false, IS_PRODUCTION_ENV);
+    const jsonStr = buildOrderedDbSnapshotString(false, true);
     if (!jsonStr || jsonStr.length < 20) {
       isInternalWrite = false;
       return;
@@ -2074,7 +2259,7 @@ function writeOrderedDbToDisk(forceBackup = false) {
         const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
         const backupTarget = path.join(BACKUPS_DIR, `db-backup-${stamp}.json`);
         fs.writeFileSync(backupTarget, jsonStr, 'utf8');
-        pruneBackups(IS_PRODUCTION_ENV ? 2 : 3);
+        pruneBackups(DB_RETENTION_LIMITS.maxBackups);
       } catch (backupErr) {
         console.error('Backup write error:', backupErr.message);
       }
@@ -2099,7 +2284,7 @@ async function writeOrderedDbToDiskAsync() {
       diskWritePendingAgain = false;
       isInternalWrite = true;
       lastInternalWriteAt = Date.now();
-      const jsonStr = buildOrderedDbSnapshotString(false, IS_PRODUCTION_ENV);
+      const jsonStr = buildOrderedDbSnapshotString(false, true);
       if (!jsonStr || jsonStr.length < 20) continue;
       const tmpFile = `${DB_FILE}.tmp.${process.pid}`;
       await fs.promises.writeFile(tmpFile, jsonStr, 'utf8');
@@ -2122,7 +2307,7 @@ async function writeOrderedDbToDiskAsync() {
           const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
           const backupTarget = path.join(BACKUPS_DIR, `db-backup-${stamp}.json`);
           await fs.promises.writeFile(backupTarget, jsonStr, 'utf8');
-          pruneBackups(IS_PRODUCTION_ENV ? 2 : 3);
+          pruneBackups(DB_RETENTION_LIMITS.maxBackups);
         } catch (backupErr) {
           console.error('Backup write error:', backupErr.message);
         }
@@ -2522,7 +2707,9 @@ function recordUserLogin(user, method = 'login') {
     method: method || 'login',
     loginNumber: user.loginCount
   });
-  if (user.loginHistory.length > 50) user.loginHistory.length = 50;
+  if (user.loginHistory.length > DB_RETENTION_LIMITS.maxUserLoginHistory) {
+    user.loginHistory.length = DB_RETENTION_LIMITS.maxUserLoginHistory;
+  }
 
   if (!db.loginHistory) db.loginHistory = [];
   db.loginHistory.unshift({
@@ -2534,7 +2721,9 @@ function recordUserLogin(user, method = 'login') {
     loginCount: user.loginCount,
     records: { ...(user.records || {}) }
   });
-  if (db.loginHistory.length > 500) db.loginHistory.length = 500;
+  if (db.loginHistory.length > DB_RETENTION_LIMITS.maxLoginHistory) {
+    db.loginHistory.length = DB_RETENTION_LIMITS.maxLoginHistory;
+  }
 
   const r = user.records || { easy: 0, medium: 0, hard: 0, extreme: 0 };
   const msg = `🔑 ${user.username} logged in (${method === 'quick-switch' ? 'Quick Login' : 'Password Login'} #${user.loginCount}) — Current Bests: Easy ${r.easy || 0} | Medium ${r.medium || 0} | Hard ${r.hard || 0}`;
@@ -2618,18 +2807,18 @@ function recordVerifiedRun(user, diffKey, verifiedScore) {
   }
 
   let newRunId = null;
-  if (verifiedScore > 0) {
+  if (verifiedScore > 0 && withinWindow) {
     if (!db.runs) db.runs = { easy: [], medium: [], hard: [], extreme: [] };
     if (!Array.isArray(db.runs[diffKey])) db.runs[diffKey] = [];
 
     newRunId = crypto.randomBytes(8).toString('hex');
-    // Always append the new run so Daily and Weekly leaderboards NEVER drop a run even if the player has 100+ historical runs!
-    // syncAndRebuildOverview() automatically retains all active Weekly/Daily runs + up to 100 top historical runs per player.
+    // Append the verified in-window run; syncAndRebuildOverview() automatically prunes low/excess
+    // runs while preserving Top 100 All-Time, active Weekly/Daily top runs, and every player's personal bests.
     db.runs[diffKey].push({
       id: newRunId,
       username: user.username,
       score: verifiedScore,
-      hidden: !withinWindow,
+      hidden: false,
       createdAt: now
     });
 
@@ -2639,11 +2828,12 @@ function recordVerifiedRun(user, diffKey, verifiedScore) {
     });
   }
 
-  const skipOverview = verifiedScore <= 0;
+  const skipOverview = verifiedScore <= 0 || !withinWindow;
   saveDatabase(false, {
     skipOverviewSync: skipOverview,
     onlyDiff: skipOverview ? null : diffKey,
     keepLeaderboardCache: verifiedScore <= 0 || !withinWindow,
+    runsUnchanged: skipOverview,
     urgent: verifiedScore > 0 && withinWindow
   });
   return { isNewRecord, newRunId, previousBest, autoHidden, withinWindow };
@@ -3188,8 +3378,8 @@ function addChatMessage({ type = 'user', subtype = null, tagLabel = null, leader
   };
 
   db.chatMessages.push(message);
-  if (db.chatMessages.length > 200) {
-    db.chatMessages = db.chatMessages.slice(-200);
+  if (db.chatMessages.length > DB_RETENTION_LIMITS.maxChatMessages) {
+    db.chatMessages = db.chatMessages.slice(-DB_RETENTION_LIMITS.maxChatMessages);
   }
 
   saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true, deferred: true });
@@ -3372,7 +3562,7 @@ function recordDuelMatchResult(usernameA, usernameB, pointsA, pointsB, details =
   db.duelMatchHighScores = db.duelMatchHighScores
     .filter(e => e && e.username && Number(e.points) > 0)
     .sort((a, b) => (b.points - a.points) || ((a.createdAt || 0) - (b.createdAt || 0)))
-    .slice(0, 200);
+    .slice(0, DB_RETENTION_LIMITS.maxDuelHighScores);
 
   if (!Array.isArray(db.duelMatchHistory)) db.duelMatchHistory = [];
   if (keyA !== keyB && (userA || userB)) {
@@ -3422,8 +3612,8 @@ function recordDuelMatchResult(usernameA, usernameB, pointsA, pointsB, details =
         rounds: normRounds(details.roundsB)
       }
     });
-    if (db.duelMatchHistory.length > 500) {
-      db.duelMatchHistory = db.duelMatchHistory.slice(0, 500);
+    if (db.duelMatchHistory.length > DB_RETENTION_LIMITS.maxDuelMatchHistory) {
+      db.duelMatchHistory = db.duelMatchHistory.slice(0, DB_RETENTION_LIMITS.maxDuelMatchHistory);
     }
   }
 
@@ -3696,7 +3886,7 @@ function recordDuel2v2MatchResult(teamAPlayers, teamBPlayers, teamPointsA, teamP
   db.duelMatchHighScores = db.duelMatchHighScores
     .filter(e => e && e.username && Number(e.points) > 0)
     .sort((a, b) => (b.points - a.points) || ((a.createdAt || 0) - (b.createdAt || 0)))
-    .slice(0, 200);
+    .slice(0, DB_RETENTION_LIMITS.maxDuelHighScores);
 
   if (!Array.isArray(db.duelMatchHistory)) db.duelMatchHistory = [];
   if (updatedUserKeys.size > 0) {
@@ -3739,8 +3929,8 @@ function recordDuel2v2MatchResult(teamAPlayers, teamBPlayers, teamPointsA, teamP
         players: buildTeamRecord(resolvedB)
       }
     });
-    if (db.duelMatchHistory.length > 500) {
-      db.duelMatchHistory = db.duelMatchHistory.slice(0, 500);
+    if (db.duelMatchHistory.length > DB_RETENTION_LIMITS.maxDuelMatchHistory) {
+      db.duelMatchHistory = db.duelMatchHistory.slice(0, DB_RETENTION_LIMITS.maxDuelMatchHistory);
     }
   }
 
@@ -4237,7 +4427,7 @@ function adminUpdatePlayerDuelPoints(username, newPoints) {
     db.duelMatchHighScores = db.duelMatchHighScores
       .filter(e => e && e.username && Number(e.points) > 0)
       .sort((a, b) => (b.points - a.points) || ((a.createdAt || 0) - (b.createdAt || 0)))
-      .slice(0, 200);
+      .slice(0, DB_RETENTION_LIMITS.maxDuelHighScores);
   }
 
   if (user) {
@@ -5887,8 +6077,8 @@ function addFeedbackSubmission({ username, category, message }) {
     readableTime: formatReadableTimestamp(now)
   };
   db.feedbackSubmissions.unshift(item);
-  if (db.feedbackSubmissions.length > 300) {
-    db.feedbackSubmissions = db.feedbackSubmissions.slice(0, 300);
+  if (db.feedbackSubmissions.length > DB_RETENTION_LIMITS.maxFeedbackSubmissions) {
+    db.feedbackSubmissions = db.feedbackSubmissions.slice(0, DB_RETENTION_LIMITS.maxFeedbackSubmissions);
   }
   logDatabaseEvent('FEEDBACK_SUBMITTED', cleanUser, `💡 New ${cleanCat} from ${cleanUser}: "${cleanMsg.slice(0, 90)}"`, { id: item.id, category: cleanCat });
   saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true });
@@ -5896,7 +6086,7 @@ function addFeedbackSubmission({ username, category, message }) {
 }
 
 function getFeedbackSubmissions() {
-  return Array.isArray(db.feedbackSubmissions) ? db.feedbackSubmissions.slice(0, 300) : [];
+  return Array.isArray(db.feedbackSubmissions) ? db.feedbackSubmissions.slice(0, DB_RETENTION_LIMITS.maxFeedbackSubmissions) : [];
 }
 
 function deleteFeedbackSubmissionAdmin(id) {
@@ -6246,7 +6436,7 @@ function mergeDatabaseSnapshotAdmin(incomingRaw, opts = {}) {
       }
     }
     db.duelMatchHighScores.sort((a, b) => (b.points - a.points) || ((a.createdAt || 0) - (b.createdAt || 0)));
-    db.duelMatchHighScores = db.duelMatchHighScores.slice(0, 200);
+    db.duelMatchHighScores = db.duelMatchHighScores.slice(0, DB_RETENTION_LIMITS.maxDuelHighScores);
   }
   if (Array.isArray(incoming.duelMatchHistory)) {
     if (!Array.isArray(db.duelMatchHistory)) db.duelMatchHistory = [];
@@ -6260,7 +6450,7 @@ function mergeDatabaseSnapshotAdmin(incomingRaw, opts = {}) {
       }
     }
     db.duelMatchHistory.sort((a, b) => ((b.finishedAt || b.createdAt || 0) - (a.finishedAt || a.createdAt || 0)));
-    db.duelMatchHistory = db.duelMatchHistory.slice(0, 500);
+    db.duelMatchHistory = db.duelMatchHistory.slice(0, DB_RETENTION_LIMITS.maxDuelMatchHistory);
   }
 
   // 11. Merge Chat, Giveaways, Feedback, Announcements, Sessions & Leaderboard Skin Ledger
@@ -6275,9 +6465,9 @@ function mergeDatabaseSnapshotAdmin(incomingRaw, opts = {}) {
     if (sortKey) out.sort((a, b) => (Number(b[sortKey]) || 0) - (Number(a[sortKey]) || 0));
     return limit ? out.slice(0, limit) : out;
   };
-  db.chatMessages = mergeById(db.chatMessages, incoming.chatMessages, 'createdAt', 200);
+  db.chatMessages = mergeById(db.chatMessages, incoming.chatMessages, 'createdAt', DB_RETENTION_LIMITS.maxChatMessages);
   db.giveaways = mergeById(db.giveaways, incoming.giveaways, 'createdAt', 100);
-  db.feedbackSubmissions = mergeById(db.feedbackSubmissions, incoming.feedbackSubmissions, 'createdAt', 300);
+  db.feedbackSubmissions = mergeById(db.feedbackSubmissions, incoming.feedbackSubmissions, 'createdAt', DB_RETENTION_LIMITS.maxFeedbackSubmissions);
   db.globalAnnouncements = mergeById(db.globalAnnouncements, incoming.globalAnnouncements, 'createdAt', 50);
 
   if (incoming.sessions && typeof incoming.sessions === 'object') {
@@ -6383,10 +6573,14 @@ module.exports = {
   formatReadableTimestamp,
   formatDanishTime,
   isWithinDanishWindow,
+  DB_RETENTION_LIMITS,
+  pruneModeRunsList,
   pruneBackups,
   isSkinUnlockedForUser,
   isSkinNaturallyUnlockedForUser,
+  PIRATE_TOKEN_ODDS_BY_DIFFICULTY,
   PIRATE_TOKEN_ODDS_DENOM,
+  getPirateTokenOddsDenom,
   PIRATE_TOKEN_DURATION_MS,
   hasActivePirateToken,
   reconcileExpiredPirateTokenSkins,

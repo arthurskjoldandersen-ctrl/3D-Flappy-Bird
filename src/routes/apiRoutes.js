@@ -40,6 +40,7 @@ const {
   reconcileExpiredPirateTokenSkins,
   grantPirateShopToken,
   rollPirateShopTokenForPipes,
+  getPirateTokenOddsDenom,
   settleCompletedLeaderboardPeriods,
   getUserActiveAllTimeLbSkins,
   getUserAllTimePlacements,
@@ -1427,6 +1428,8 @@ function formatClientUserPayload(u) {
     pirateTokenExpiresAt: Number(u.pirateTokenExpiresAt) || 0,
     pirateTokenActive: hasActivePirateToken(u),
     pirateTokenCount: Number(u.pirateTokenCount) || 0,
+    pirateTokenLastDifficulty: u.pirateTokenLastDifficulty || null,
+    pirateTokenLastOddsDenom: Number(u.pirateTokenLastOddsDenom) || 0,
     pirateTokenPendingAnimation: Boolean(u.pirateTokenPendingAnimation),
     maxAccounts: (typeof u.maxAccounts === 'number' && u.maxAccounts >= 1) ? u.maxAccounts : null,
     effectiveMaxAccounts: Number(u.effectiveMaxAccounts) || 5,
@@ -1705,10 +1708,12 @@ function processVerifiedRunSubmission(user, diffKey, verifiedScore, options = {}
   }
 
   const pirateRoll = verifiedScore > 0
-    ? rollPirateShopTokenForPipes(user, verifiedScore)
+    ? rollPirateShopTokenForPipes(user, verifiedScore, { difficulty: diffKey })
     : {
       won: false,
       pipeNumber: 0,
+      difficulty: diffKey,
+      oddsDenom: getPirateTokenOddsDenom(diffKey),
       pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
       pirateTokenCount: Number(user.pirateTokenCount) || 0
     };
@@ -1732,9 +1737,13 @@ function processVerifiedRunSubmission(user, diffKey, verifiedScore, options = {}
     activeAllTimeLbSkins: getUserActiveAllTimeLbSkins(user),
     pirateTokenWon: Boolean(pirateRoll && pirateRoll.won),
     pirateTokenPipe: (pirateRoll && pirateRoll.pipeNumber) || 0,
+    pirateTokenDifficulty: (pirateRoll && pirateRoll.difficulty) || diffKey,
+    pirateTokenOddsDenom: (pirateRoll && pirateRoll.oddsDenom) || getPirateTokenOddsDenom(diffKey),
     pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
     pirateTokenActive: hasActivePirateToken(user),
     pirateTokenCount: Number(user.pirateTokenCount) || 0,
+    pirateTokenLastDifficulty: user.pirateTokenLastDifficulty || null,
+    pirateTokenLastOddsDenom: Number(user.pirateTokenLastOddsDenom) || 0,
     pirateTokenPendingAnimation: Boolean(user.pirateTokenPendingAnimation),
     resetBoundaries: allTf.resetBoundaries
   };
@@ -2317,6 +2326,7 @@ async function handleApiRequest(req, res, pathname, port) {
     }
     const resGrant = grantPirateShopToken(targetUser, {
       source: 'admin',
+      difficulty: body && typeof body.difficulty === 'string' ? body.difficulty : '',
       silentChat: Boolean(body && body.silentChat)
     });
     return sendJSON(res, 200, {
@@ -2325,6 +2335,8 @@ async function handleApiRequest(req, res, pathname, port) {
       pirateTokenExpiresAt: resGrant.pirateTokenExpiresAt,
       pirateTokenActive: true,
       pirateTokenCount: resGrant.pirateTokenCount,
+      pirateTokenDifficulty: resGrant.difficulty || null,
+      pirateTokenOddsDenom: resGrant.oddsDenom,
       pirateTokenPendingAnimation: true
     });
   }
@@ -2618,6 +2630,8 @@ async function handleApiRequest(req, res, pathname, port) {
         pirateTokenExpiresAt: Number(auth.user.pirateTokenExpiresAt) || 0,
         pirateTokenActive: hasActivePirateToken(auth.user),
         pirateTokenCount: Number(auth.user.pirateTokenCount) || 0,
+        pirateTokenLastDifficulty: auth.user.pirateTokenLastDifficulty || null,
+        pirateTokenLastOddsDenom: Number(auth.user.pirateTokenLastOddsDenom) || 0,
         pirateTokenPendingAnimation: Boolean(auth.user.pirateTokenPendingAnimation),
         duelCoins: Math.floor(Number(auth.user.duelCoins) || 0),
         duelElo: typeof auth.user.duelElo === 'number' ? auth.user.duelElo : 1000,
