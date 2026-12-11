@@ -44,6 +44,8 @@ class ChatManager {
     this.activeGiveaways = [];
     this.giveawayTickTimer = null;
     this.giveawayExpiredPollTriggered = new Set();
+    this.treasureHour = null;
+    this._serverClockOffsetMs = 0;
 
     // Feedback modal state
     this.feedbackCategory = 'suggestion';
@@ -129,11 +131,20 @@ class ChatManager {
     this.broadcastDismissBtn = document.getElementById('global-broadcast-dismiss-btn');
     this.broadcastTimerFillEl = document.getElementById('global-broadcast-timer-fill');
 
-    // MeDonut Admin Chat Controls & Giveaways
+    // MeDonut Admin Chat Controls, Giveaways & Treasure Hour
+    this.chatTreasurePinEl = document.getElementById('chat-treasure-pin');
+    this.treasureLobbyBannerEl = document.getElementById('treasure-hour-lobby-banner');
+    this.treasureLobbyTitleEl = document.getElementById('treasure-hour-lobby-title');
+    this.treasureLobbyMultEl = document.getElementById('treasure-hour-lobby-mult');
+    this.treasureLobbyOddsEl = document.getElementById('treasure-hour-lobby-odds');
+    this.treasureLobbyWindowEl = document.getElementById('treasure-hour-lobby-window');
+    this.treasureLobbyTimerEl = document.getElementById('treasure-hour-lobby-timer');
+
     this.chatGiveawayPinEl = document.getElementById('chat-giveaway-pin');
     this.adminBarEl = document.getElementById('chat-admin-bar');
     this.btnGlobalMode = document.getElementById('btn-chat-global-mode');
     this.btnGiveawayOpen = document.getElementById('btn-chat-giveaway-open');
+    this.btnTreasureOpen = document.getElementById('btn-chat-treasure-open');
     this.globalDrawerEl = document.getElementById('chat-global-drawer');
     this.globalInputEl = document.getElementById('chat-global-input');
     this.globalCharCountEl = document.getElementById('chat-global-char-count');
@@ -146,6 +157,14 @@ class ChatManager {
     this.giveawaySplitPreviewEl = document.getElementById('giveaway-split-preview');
     this.btnGiveawaySubmit = document.getElementById('btn-giveaway-submit');
     this.btnGiveawayCancel = document.getElementById('btn-giveaway-cancel');
+    this.treasureDrawerEl = document.getElementById('chat-treasure-drawer');
+    this.treasureStartInput = document.getElementById('treasure-start-time');
+    this.treasureEndInput = document.getElementById('treasure-end-time');
+    this.treasureMultInput = document.getElementById('treasure-mult-input');
+    this.treasureOddsPreviewEl = document.getElementById('treasure-odds-preview');
+    this.btnTreasureSubmit = document.getElementById('btn-treasure-submit');
+    this.btnTreasureClear = document.getElementById('btn-treasure-clear');
+    this.btnTreasureCancel = document.getElementById('btn-treasure-cancel');
 
     // Feedback Button & Modal elements
     this.feedbackToggleBtn = document.getElementById('btn-feedback-toggle');
@@ -166,6 +185,7 @@ class ChatManager {
     this.updateSoundToggleUI();
     this.updateAdminToolsVisibility();
     this.updateGiveawaySplitPreview();
+    this.updateTreasureOddsPreview();
   }
 
   updateAdminToolsVisibility() {
@@ -176,8 +196,10 @@ class ChatManager {
     if (!isAdmin) {
       if (this.globalDrawerEl) this.globalDrawerEl.style.display = 'none';
       if (this.giveawayDrawerEl) this.giveawayDrawerEl.style.display = 'none';
+      if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = 'none';
       if (this.btnGlobalMode) this.btnGlobalMode.classList.remove('active');
       if (this.btnGiveawayOpen) this.btnGiveawayOpen.classList.remove('active');
+      if (this.btnTreasureOpen) this.btnTreasureOpen.classList.remove('active');
     }
   }
 
@@ -310,6 +332,8 @@ class ChatManager {
         const willOpen = !this.globalDrawerEl || this.globalDrawerEl.style.display === 'none';
         if (this.giveawayDrawerEl) this.giveawayDrawerEl.style.display = 'none';
         if (this.btnGiveawayOpen) this.btnGiveawayOpen.classList.remove('active');
+        if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = 'none';
+        if (this.btnTreasureOpen) this.btnTreasureOpen.classList.remove('active');
         if (this.globalDrawerEl) this.globalDrawerEl.style.display = willOpen ? 'flex' : 'none';
         this.btnGlobalMode.classList.toggle('active', willOpen);
         if (willOpen && this.globalInputEl) {
@@ -346,6 +370,8 @@ class ChatManager {
         const willOpen = !this.giveawayDrawerEl || this.giveawayDrawerEl.style.display === 'none';
         if (this.globalDrawerEl) this.globalDrawerEl.style.display = 'none';
         if (this.btnGlobalMode) this.btnGlobalMode.classList.remove('active');
+        if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = 'none';
+        if (this.btnTreasureOpen) this.btnTreasureOpen.classList.remove('active');
         if (this.giveawayDrawerEl) this.giveawayDrawerEl.style.display = willOpen ? 'flex' : 'none';
         this.btnGiveawayOpen.classList.toggle('active', willOpen);
         this.updateGiveawaySplitPreview();
@@ -378,6 +404,67 @@ class ChatManager {
       this.btnGiveawaySubmit.addEventListener('click', (e) => {
         e.stopPropagation();
         this.createCoinGiveaway();
+      });
+    }
+
+    // 10.5. MeDonut Treasure Hour Scheduler controls
+    if (this.btnTreasureOpen) {
+      this.btnTreasureOpen.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!this.isMeDonutUser()) return;
+        const willOpen = !this.treasureDrawerEl || this.treasureDrawerEl.style.display === 'none';
+        if (this.globalDrawerEl) this.globalDrawerEl.style.display = 'none';
+        if (this.btnGlobalMode) this.btnGlobalMode.classList.remove('active');
+        if (this.giveawayDrawerEl) this.giveawayDrawerEl.style.display = 'none';
+        if (this.btnGiveawayOpen) this.btnGiveawayOpen.classList.remove('active');
+        if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = willOpen ? 'flex' : 'none';
+        this.btnTreasureOpen.classList.toggle('active', willOpen);
+        if (willOpen) {
+          this.populateTreasureHourDefaults();
+          this.updateTreasureOddsPreview();
+        }
+      });
+    }
+    if (this.btnTreasureCancel) {
+      this.btnTreasureCancel.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = 'none';
+        if (this.btnTreasureOpen) this.btnTreasureOpen.classList.remove('active');
+      });
+    }
+    if (this.treasureMultInput) {
+      this.treasureMultInput.addEventListener('input', () => {
+        this.updateTreasureOddsPreview();
+        if (this.treasureDrawerEl) {
+          const val = Number(this.treasureMultInput.value) || 0;
+          this.treasureDrawerEl.querySelectorAll('.treasure-preset-btn').forEach((b) => {
+            b.classList.toggle('active', Number(b.getAttribute('data-mult')) === val);
+          });
+        }
+      });
+    }
+    if (this.treasureDrawerEl) {
+      this.treasureDrawerEl.querySelectorAll('.treasure-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const mult = Number(btn.getAttribute('data-mult')) || 2;
+          if (this.treasureMultInput) this.treasureMultInput.value = String(mult);
+          this.treasureDrawerEl.querySelectorAll('.treasure-preset-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          this.updateTreasureOddsPreview();
+        });
+      });
+    }
+    if (this.btnTreasureSubmit) {
+      this.btnTreasureSubmit.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.scheduleTreasureHour();
+      });
+    }
+    if (this.btnTreasureClear) {
+      this.btnTreasureClear.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.clearTreasureHour();
       });
     }
 
@@ -879,6 +966,13 @@ class ChatManager {
         this.updateAdminToolsVisibility();
       }
 
+      if (typeof data.serverTime === 'number' && data.serverTime > 0) {
+        this._serverClockOffsetMs = data.serverTime - Date.now();
+      }
+      if (data && data.treasureHour && typeof data.treasureHour === 'object') {
+        this.treasureHour = data.treasureHour;
+        this.renderTreasureHourUI();
+      }
       // Sync active coin giveaways & top-of-screen global broadcasts
       if (Array.isArray(data.activeGiveaways)) {
         this.activeGiveaways = data.activeGiveaways;
@@ -1199,8 +1293,9 @@ class ChatManager {
     if (isGiveawayStart) this.broadcastBannerEl.classList.add('is-giveaway');
     if (isGiveawayEnd) this.broadcastBannerEl.classList.add('is-giveaway-end');
 
+    const isTreasureHour = next.type === 'treasure_hour';
     if (this.broadcastIconEl) {
-      this.broadcastIconEl.textContent = isGiveawayStart ? '🎁' : (isGiveawayEnd ? '🎉' : '📢');
+      this.broadcastIconEl.textContent = isTreasureHour ? '🏴‍☠️' : (isGiveawayStart ? '🎁' : (isGiveawayEnd ? '🎉' : '📢'));
     }
     if (this.broadcastTitleEl) {
       this.broadcastTitleEl.textContent = next.title || (isGiveawayStart ? 'LIVE COIN GIVEAWAY!' : (isGiveawayEnd ? 'GIVEAWAY WINNERS!' : 'GLOBAL ANNOUNCEMENT'));
@@ -1502,10 +1597,259 @@ class ChatManager {
         this.refreshActiveBroadcastGiveawayState();
       }
 
+      if (this.treasureHour && this.treasureHour.configured) {
+        this.renderTreasureHourUI();
+      }
+
       if (expiredNow) {
         this.fetchMessages();
       }
     }, 1000);
+  }
+
+  // ==========================================================================
+  // MEDONUT TREASURE HOUR SCHEDULER & LIVE EVENT BANNERS
+  // ==========================================================================
+  formatLocalHHMM(dateObj) {
+    const h = String(dateObj.getHours()).padStart(2, '0');
+    const m = String(dateObj.getMinutes()).padStart(2, '0');
+    return `${h}:${m}`;
+  }
+
+  populateTreasureHourDefaults() {
+    const th = this.treasureHour;
+    const now = new Date();
+    const oneHourLater = new Date(now.getTime() + 60 * 60 * 1000);
+    if (th && th.configured && (Number(th.endAt) || 0) > Date.now() + (this._serverClockOffsetMs || 0)) {
+      if (this.treasureStartInput) this.treasureStartInput.value = th.startLabel || this.formatLocalHHMM(new Date(th.startAt));
+      if (this.treasureEndInput) this.treasureEndInput.value = th.endLabel || this.formatLocalHHMM(new Date(th.endAt));
+      if (this.treasureMultInput) this.treasureMultInput.value = String(th.configuredMultiplier || th.multiplier || 2);
+      if (this.btnTreasureClear) this.btnTreasureClear.style.display = 'inline-flex';
+    } else {
+      if (this.treasureStartInput && !this.treasureStartInput.value) {
+        this.treasureStartInput.value = this.formatLocalHHMM(now);
+      }
+      if (this.treasureEndInput && !this.treasureEndInput.value) {
+        this.treasureEndInput.value = this.formatLocalHHMM(oneHourLater);
+      }
+      if (this.btnTreasureClear) this.btnTreasureClear.style.display = 'none';
+    }
+    if (this.treasureDrawerEl && this.treasureMultInput) {
+      const val = Number(this.treasureMultInput.value) || 2;
+      this.treasureDrawerEl.querySelectorAll('.treasure-preset-btn').forEach((b) => {
+        b.classList.toggle('active', Number(b.getAttribute('data-mult')) === val);
+      });
+    }
+  }
+
+  updateTreasureOddsPreview() {
+    if (!this.treasureOddsPreviewEl) return;
+    const raw = Number(this.treasureMultInput?.value) || 0;
+    const mult = Math.round(raw * 100) / 100;
+    if (!Number.isFinite(mult) || mult < 1.1 || mult > 1000) {
+      this.treasureOddsPreviewEl.innerHTML = '⚠️ Multiplier must be between <strong>1.1x</strong> and <strong>1,000x</strong>';
+      return;
+    }
+    const easy = Math.max(1, Math.round(35000 / mult)).toLocaleString('en-US');
+    const med = Math.max(1, Math.round(30000 / mult)).toLocaleString('en-US');
+    const hard = Math.max(1, Math.round(25000 / mult)).toLocaleString('en-US');
+    const ext = Math.max(1, Math.round(20000 / mult)).toLocaleString('en-US');
+    this.treasureOddsPreviewEl.innerHTML =
+      `${mult}x Boost → Easy <strong>1/${easy}</strong> • Med <strong>1/${med}</strong> • Hard <strong>1/${hard}</strong> • Extreme <strong>1/${ext}</strong>`;
+  }
+
+  parseTimeRangeToTimestamps(startStr, endStr) {
+    const parseHM = (s) => {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
+      if (!m) return null;
+      const hh = parseInt(m[1], 10);
+      const mm = parseInt(m[2], 10);
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      return { hh, mm };
+    };
+    const s = parseHM(startStr);
+    const e = parseHM(endStr);
+    if (!s || !e) return null;
+
+    const nowMs = Date.now();
+    const base = new Date(nowMs);
+    const startDate = new Date(base.getFullYear(), base.getMonth(), base.getDate(), s.hh, s.mm, 0, 0);
+    const endDate = new Date(base.getFullYear(), base.getMonth(), base.getDate(), e.hh, e.mm, 0, 0);
+
+    let startAt = startDate.getTime();
+    let endAt = endDate.getTime();
+
+    // If end time is earlier than or equal to start time (e.g. 23:30 to 00:30), end is next day
+    if (endAt <= startAt) {
+      endAt += 24 * 60 * 60 * 1000;
+    }
+    // If entire window already ended earlier today, schedule it for tomorrow
+    if (endAt <= nowMs) {
+      startAt += 24 * 60 * 60 * 1000;
+      endAt += 24 * 60 * 60 * 1000;
+    }
+    // Adjust to server clock if offset exists
+    const offset = Number(this._serverClockOffsetMs) || 0;
+    return {
+      startAt: startAt + offset,
+      endAt: endAt + offset,
+      startLabel: `${String(s.hh).padStart(2, '0')}:${String(s.mm).padStart(2, '0')}`,
+      endLabel: `${String(e.hh).padStart(2, '0')}:${String(e.mm).padStart(2, '0')}`
+    };
+  }
+
+  async scheduleTreasureHour() {
+    if (!this.isMeDonutUser()) return;
+    const range = this.parseTimeRangeToTimestamps(this.treasureStartInput?.value, this.treasureEndInput?.value);
+    if (!range) {
+      this.showWarning('Please pick both a valid From time and To time.');
+      return;
+    }
+    const mult = Math.round((Number(this.treasureMultInput?.value) || 0) * 100) / 100;
+    if (!Number.isFinite(mult) || mult < 1.1 || mult > 1000) {
+      this.showWarning('Multiplier must be between 1.1x and 1,000x.');
+      return;
+    }
+    if (this.btnTreasureSubmit) this.btnTreasureSubmit.disabled = true;
+    try {
+      const res = await fetch('/api/treasure-hour/set', {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({
+          startAt: range.startAt,
+          endAt: range.endAt,
+          startLabel: range.startLabel,
+          endLabel: range.endLabel,
+          multiplier: mult
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to schedule Treasure Hour');
+      if (typeof data.serverTime === 'number' && data.serverTime > 0) {
+        this._serverClockOffsetMs = data.serverTime - Date.now();
+      }
+      if (data.treasureHour) {
+        this.treasureHour = data.treasureHour;
+        this.renderTreasureHourUI();
+      }
+      if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = 'none';
+      if (this.btnTreasureOpen) this.btnTreasureOpen.classList.remove('active');
+      if (Array.isArray(data.announcements)) this.processAnnouncements(data.announcements);
+      if (Array.isArray(data.messages)) {
+        data.messages.forEach(m => this.appendMessage(m, true));
+      }
+    } catch (err) {
+      this.showWarning(err.message);
+    } finally {
+      if (this.btnTreasureSubmit) this.btnTreasureSubmit.disabled = false;
+    }
+  }
+
+  async clearTreasureHour() {
+    if (!this.isMeDonutUser()) return;
+    if (this.btnTreasureClear) this.btnTreasureClear.disabled = true;
+    try {
+      const res = await fetch('/api/treasure-hour/clear', {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to end Treasure Hour');
+      this.treasureHour = data.treasureHour || { configured: false, active: false, scheduled: false, multiplier: 1 };
+      this.renderTreasureHourUI();
+      if (this.treasureDrawerEl) this.treasureDrawerEl.style.display = 'none';
+      if (this.btnTreasureOpen) this.btnTreasureOpen.classList.remove('active');
+      if (Array.isArray(data.messages)) {
+        data.messages.forEach(m => this.appendMessage(m, true));
+      }
+    } catch (err) {
+      this.showWarning(err.message);
+    } finally {
+      if (this.btnTreasureClear) this.btnTreasureClear.disabled = false;
+    }
+  }
+
+  formatTreasureCountdown(ms) {
+    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
+    if (mins > 0) return `${mins}m ${secs}s`;
+    return `${secs}s`;
+  }
+
+  renderTreasureHourUI() {
+    const th = this.treasureHour;
+    const nowServer = Date.now() + (Number(this._serverClockOffsetMs) || 0);
+    const startAt = Number(th && th.startAt) || 0;
+    const endAt = Number(th && th.endAt) || 0;
+    const valid = Boolean(th && th.configured && endAt > startAt && nowServer < endAt);
+
+    if (!valid) {
+      if (this.treasureLobbyBannerEl) this.treasureLobbyBannerEl.style.display = 'none';
+      if (this.chatTreasurePinEl) {
+        this.chatTreasurePinEl.style.display = 'none';
+        this.chatTreasurePinEl.innerHTML = '';
+      }
+      if (this.btnTreasureClear) this.btnTreasureClear.style.display = 'none';
+      return;
+    }
+
+    const isLive = nowServer >= startAt && nowServer < endAt;
+    const mult = Number(th.configuredMultiplier || th.multiplier) || 2;
+    const easyOdds = Math.max(1, Math.round(35000 / mult)).toLocaleString('en-US');
+    const medOdds = Math.max(1, Math.round(30000 / mult)).toLocaleString('en-US');
+    const hardOdds = Math.max(1, Math.round(25000 / mult)).toLocaleString('en-US');
+    const extOdds = Math.max(1, Math.round(20000 / mult)).toLocaleString('en-US');
+    const windowStr = (th.startLabel && th.endLabel)
+      ? `${th.startLabel} – ${th.endLabel}`
+      : `${this.formatLocalHHMM(new Date(startAt))} – ${this.formatLocalHHMM(new Date(endAt))}`;
+    const remMs = isLive ? Math.max(0, endAt - nowServer) : Math.max(0, startAt - nowServer);
+    const timerText = isLive
+      ? `⏱️ Ends in ${this.formatTreasureCountdown(remMs)}`
+      : `⏳ Starts in ${this.formatTreasureCountdown(remMs)}`;
+
+    if (this.btnTreasureClear) {
+      this.btnTreasureClear.style.display = 'inline-flex';
+    }
+
+    // 1. Update Lobby Banner (visible on lobby menu, hidden automatically during gameplay)
+    if (this.treasureLobbyBannerEl) {
+      this.treasureLobbyBannerEl.style.display = 'flex';
+      this.treasureLobbyBannerEl.classList.toggle('is-scheduled', !isLive);
+      if (this.treasureLobbyTitleEl) {
+        this.treasureLobbyTitleEl.textContent = isLive ? 'TREASURE HOUR IS LIVE!' : 'TREASURE HOUR UPCOMING!';
+      }
+      if (this.treasureLobbyMultEl) {
+        this.treasureLobbyMultEl.textContent = `${mult}x PIRATE TOKEN`;
+      }
+      if (this.treasureLobbyOddsEl) {
+        this.treasureLobbyOddsEl.textContent = `Easy 1/${easyOdds} • Med 1/${medOdds} • Hard 1/${hardOdds} • Extreme 1/${extOdds}`;
+      }
+      if (this.treasureLobbyWindowEl) {
+        this.treasureLobbyWindowEl.textContent = `🕐 ${windowStr}`;
+      }
+      if (this.treasureLobbyTimerEl) {
+        this.treasureLobbyTimerEl.textContent = timerText;
+      }
+    }
+
+    // 2. Update Pinned Treasure Hour Card inside Chat
+    if (this.chatTreasurePinEl) {
+      this.chatTreasurePinEl.style.display = 'flex';
+      this.chatTreasurePinEl.classList.toggle('scheduled', !isLive);
+      this.chatTreasurePinEl.innerHTML = `
+        <div class="chat-treasure-pin-top">
+          <span>🏴‍☠️ ${isLive ? 'TREASURE HOUR LIVE' : 'TREASURE HOUR'} • ${this.escape(String(mult))}x PIRATE TOKEN</span>
+          <span class="chat-treasure-pin-timer">${this.escape(timerText)}</span>
+        </div>
+        <div class="chat-treasure-pin-sub">
+          🕐 ${this.escape(windowStr)} • Easy 1/${easyOdds} · Med 1/${medOdds} · Hard 1/${hardOdds} · Extreme 1/${extOdds}
+        </div>
+      `;
+    }
   }
 
   // ==========================================================================

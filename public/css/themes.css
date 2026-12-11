@@ -11088,6 +11088,227 @@ body.in-game #btn-feedback-toggle.floating-feedback-btn {
   border-color: rgba(52, 211, 153, 0.85);
 }
 
+.chat-admin-treasure-btn {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.45), rgba(120, 53, 15, 0.65));
+  color: #fef08a;
+}
+
+.chat-admin-treasure-btn:hover,
+.chat-admin-treasure-btn.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.48), rgba(180, 83, 9, 0.72));
+  border-color: #fde047;
+}
+
+.treasure-preset-btn {
+  flex: 1;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  background: rgba(15, 23, 42, 0.65);
+  color: #fde68a;
+  font-family: inherit;
+  font-size: 0.71rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.treasure-preset-btn:hover,
+.treasure-preset-btn.active {
+  background: rgba(245, 158, 11, 0.34);
+  border-color: #fde047;
+  color: #fef9c3;
+}
+
+.theme-light .treasure-preset-btn {
+  background: #fffbeb;
+  color: #92400e;
+  border-color: rgba(217, 119, 6, 0.38);
+}
+
+.theme-light .treasure-preset-btn.active {
+  background: #f59e0b;
+  color: #ffffff;
+  border-color: #d97706;
+}
+
+.treasure-odds-preview {
+  font-size: 0.69rem;
+  line-height: 1.35;
+}
+
+.treasure-submit {
+  background: linear-gradient(135deg, #f59e0b, #d97706) !important;
+  color: #0f172a !important;
+  font-weight: 900 !important;
+  margin-left: auto;
+}
+
+.treasure-clear-btn {
+  background: rgba(220, 38, 38, 0.85) !important;
+  color: #ffffff !important;
+  font-weight: 800 !important;
+}
+
+/* Pinned Treasure Hour Card inside Chat */
+.chat-treasure-pin {
+  padding: 8px 12px;
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.92), rgba(120, 53, 15, 0.96));
+  border-bottom: 1.5px solid rgba(253, 224, 71, 0.55);
+  color: #fef9c3;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.chat-treasure-pin.scheduled {
+  background: linear-gradient(135deg, rgba(30, 58, 138, 0.92), rgba(49, 46, 129, 0.95));
+  border-bottom-color: rgba(147, 197, 253, 0.55);
+}
+
+.chat-treasure-pin-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  font-weight: 900;
+}
+
+.chat-treasure-pin-timer {
+  font-size: 0.7rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.45);
+  color: #fde047;
+  white-space: nowrap;
+}
+
+.chat-treasure-pin-sub {
+  font-size: 0.68rem;
+  color: rgba(254, 249, 195, 0.92);
+  line-height: 1.3;
+}
+
+/* Lobby Treasure Hour Event Banner (hidden automatically during gameplay since #view-lobby hides) */
+.treasure-hour-lobby-banner {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto 10px;
+  padding: 11px 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.94), rgba(146, 64, 14, 0.96) 52%, rgba(120, 53, 15, 0.96));
+  border: 2px solid rgba(253, 224, 71, 0.85);
+  box-shadow: 0 10px 28px rgba(245, 158, 11, 0.34), inset 0 1px 0 rgba(254, 249, 195, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  color: #fef9c3;
+  box-sizing: border-box;
+  animation: treasureBannerGlow 2.4s ease-in-out infinite;
+}
+
+.treasure-hour-lobby-banner.is-scheduled {
+  background: linear-gradient(135deg, rgba(30, 58, 138, 0.92), rgba(67, 56, 202, 0.95));
+  border-color: rgba(253, 224, 71, 0.68);
+  box-shadow: 0 10px 26px rgba(59, 130, 246, 0.28);
+  animation: none;
+}
+
+@keyframes treasureBannerGlow {
+  0%, 100% { box-shadow: 0 10px 28px rgba(245, 158, 11, 0.32), inset 0 1px 0 rgba(254, 249, 195, 0.35); }
+  50% { box-shadow: 0 12px 34px rgba(251, 191, 36, 0.54), inset 0 1px 0 rgba(254, 249, 195, 0.5); }
+}
+
+.treasure-hour-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.treasure-hour-banner-icon {
+  font-size: 1.7rem;
+  line-height: 1;
+  flex-shrink: 0;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
+}
+
+.treasure-hour-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.treasure-hour-banner-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.94rem;
+  letter-spacing: 0.02em;
+}
+
+.treasure-hour-mult-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  color: #1e1b4b;
+  font-size: 0.74rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+
+.treasure-hour-banner-odds {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: rgba(254, 249, 195, 0.94);
+}
+
+.treasure-hour-banner-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.treasure-hour-window {
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+.treasure-hour-countdown {
+  font-size: 0.8rem;
+  font-weight: 900;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.5);
+  border: 1px solid rgba(253, 224, 71, 0.45);
+  color: #fef08a;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .treasure-hour-lobby-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .treasure-hour-banner-right {
+    align-items: flex-start;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
 .chat-admin-drawer {
   padding: 10px 12px;
   background: rgba(15, 23, 42, 0.94);

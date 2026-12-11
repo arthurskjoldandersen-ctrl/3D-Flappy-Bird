@@ -41,6 +41,9 @@ const {
   grantPirateShopToken,
   rollPirateShopTokenForPipes,
   getPirateTokenOddsDenom,
+  getTreasureHourState,
+  setTreasureHourAdmin,
+  clearTreasureHourAdmin,
   settleCompletedLeaderboardPeriods,
   getUserActiveAllTimeLbSkins,
   getUserAllTimePlacements,
@@ -2647,6 +2650,7 @@ async function handleApiRequest(req, res, pathname, port) {
       messages: getChatMessages(limit, since),
       announcements: getRecentGlobalAnnouncements(0),
       activeGiveaways: getActiveGiveawaysForClient(auth ? auth.usernameKey : ''),
+      treasureHour: getTreasureHourState(),
       serverTime: Date.now(),
       userSync
     });
@@ -2811,6 +2815,53 @@ async function handleApiRequest(req, res, pathname, port) {
         ok: true,
         entry,
         activeGiveaways: getActiveGiveawaysForClient(auth.usernameKey)
+      });
+    } catch (err) {
+      return sendJSON(res, 400, { error: err.message });
+    }
+  }
+
+  // 10.75. MEDONUT TREASURE HOUR SCHEDULER (/api/treasure-hour/set & /api/treasure-hour/clear)
+  if (req.method === 'POST' && pathname === '/api/treasure-hour/set') {
+    const auth = getAuthenticatedUser(req);
+    const isAdmin = Boolean(auth && auth.user && auth.usernameKey === 'medonut');
+    if (!isAdmin) {
+      return sendJSON(res, 403, { error: 'Only MeDonut can schedule Treasure Hour.' });
+    }
+    const body = await readJsonBody(req);
+    try {
+      const treasureHour = setTreasureHourAdmin((auth && auth.user && auth.user.username) || 'MeDonut', {
+        startAt: body.startAt,
+        endAt: body.endAt,
+        startLabel: body.startLabel,
+        endLabel: body.endLabel,
+        multiplier: body.multiplier
+      });
+      return sendJSON(res, 201, {
+        ok: true,
+        treasureHour,
+        announcements: getRecentGlobalAnnouncements(0),
+        messages: getChatMessages(60),
+        serverTime: Date.now()
+      });
+    } catch (err) {
+      return sendJSON(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/treasure-hour/clear') {
+    const auth = getAuthenticatedUser(req);
+    const isAdmin = Boolean(auth && auth.user && auth.usernameKey === 'medonut');
+    if (!isAdmin) {
+      return sendJSON(res, 403, { error: 'Only MeDonut can end Treasure Hour.' });
+    }
+    try {
+      const treasureHour = clearTreasureHourAdmin((auth && auth.user && auth.user.username) || 'MeDonut');
+      return sendJSON(res, 200, {
+        ok: true,
+        treasureHour,
+        messages: getChatMessages(60),
+        serverTime: Date.now()
       });
     } catch (err) {
       return sendJSON(res, 400, { error: err.message });

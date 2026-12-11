@@ -362,9 +362,200 @@ const PIRATE_TOKEN_ODDS_BY_DIFFICULTY = {
 const PIRATE_TOKEN_ODDS_DENOM = PIRATE_TOKEN_ODDS_BY_DIFFICULTY.easy;
 const PIRATE_TOKEN_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 full days
 
-function getPirateTokenOddsDenom(difficulty) {
+function getBasePirateTokenOddsDenom(difficulty) {
   const key = String(difficulty || '').trim().toLowerCase();
   return PIRATE_TOKEN_ODDS_BY_DIFFICULTY[key] || PIRATE_TOKEN_ODDS_DENOM;
+}
+
+/**
+ * Returns the live/scheduled Treasure Hour event state stored in `db.adminSettings.treasureHour`.
+ * When `active` is true (startAt <= now < endAt), Pirate Shop Token drop chances are multiplied
+ * by `multiplier` (i.e., base denominator divided by `multiplier`, minimum 1).
+ */
+function getTreasureHourState(now = Date.now()) {
+  const cfg = (db && db.adminSettings && db.adminSettings.treasureHour && typeof db.adminSettings.treasureHour === 'object')
+    ? db.adminSettings.treasureHour
+    : null;
+  const baseOdds = { ...PIRATE_TOKEN_ODDS_BY_DIFFICULTY };
+  if (!cfg || !cfg.enabled) {
+    return {
+      configured: false,
+      active: false,
+      scheduled: false,
+      multiplier: 1,
+      configuredMultiplier: 1,
+      startAt: 0,
+      endAt: 0,
+      startLabel: '',
+      endLabel: '',
+      remainingMs: 0,
+      effectiveOdds: baseOdds
+    };
+  }
+  const startAt = Number(cfg.startAt) || 0;
+  const endAt = Number(cfg.endAt) || 0;
+  const rawMult = Number(cfg.multiplier) || 1;
+  const configuredMultiplier = Math.max(1, Math.min(1000, Math.round(rawMult * 100) / 100));
+  if (endAt <= startAt || now >= endAt) {
+    return {
+      configured: false,
+      active: false,
+      scheduled: false,
+      multiplier: 1,
+      configuredMultiplier: 1,
+      startAt: 0,
+      endAt: 0,
+      startLabel: '',
+      endLabel: '',
+      remainingMs: 0,
+      effectiveOdds: baseOdds
+    };
+  }
+  const active = now >= startAt && now < endAt;
+  const scheduled = now < startAt;
+  const effectiveMultiplier = active ? configuredMultiplier : 1;
+  const calcOdds = (mult) => ({
+    easy: Math.max(1, Math.round(PIRATE_TOKEN_ODDS_BY_DIFFICULTY.easy / mult)),
+    medium: Math.max(1, Math.round(PIRATE_TOKEN_ODDS_BY_DIFFICULTY.medium / mult)),
+    hard: Math.max(1, Math.round(PIRATE_TOKEN_ODDS_BY_DIFFICULTY.hard / mult)),
+    extreme: Math.max(1, Math.round(PIRATE_TOKEN_ODDS_BY_DIFFICULTY.extreme / mult))
+  });
+  return {
+    id: cfg.id || '',
+    configured: true,
+    active,
+    scheduled,
+    multiplier: effectiveMultiplier,
+    configuredMultiplier,
+    startAt,
+    endAt,
+    startLabel: String(cfg.startLabel || ''),
+    endLabel: String(cfg.endLabel || ''),
+    createdBy: String(cfg.createdBy || 'MeDonut'),
+    remainingMs: active ? Math.max(0, endAt - now) : Math.max(0, startAt - now),
+    effectiveOdds: calcOdds(effectiveMultiplier),
+    eventOdds: calcOdds(configuredMultiplier)
+  };
+}
+
+function getPirateTokenOddsDenom(difficulty, now = Date.now()) {
+  const base = getBasePirateTokenOddsDenom(difficulty);
+  const th = getTreasureHourState(now);
+  if (th && th.active && th.multiplier > 1) {
+    return Math.max(1, Math.round(base / th.multiplier));
+  }
+  return base;
+}
+
+function setTreasureHourAdmin(author, { startAt, endAt, startLabel, endLabel, multiplier } = {}) {
+  const now = Date.now();
+  const sAt = Math.floor(Number(startAt) || 0);
+  const eAt = Math.floor(Number(endAt) || 0);
+  const mult = Math.round((Number(multiplier) || 0) * 100) / 100;
+
+  if (!Number.isFinite(sAt) || !Number.isFinite(eAt) || sAt <= 0 || eAt <= 0) {
+    throw new Error('Please choose valid Start and End times.');
+  }
+  if (eAt <= sAt) {
+    throw new Error('End time must be after Start time.');
+  }
+  if (eAt <= now) {
+    throw new Error('End time must be in the future.');
+  }
+  if ((eAt - sAt) > 24 * 60 * 60 * 1000) {
+    throw new Error('Treasure Hour cannot exceed 24 hours.');
+  }
+  if (!Number.isFinite(mult) || mult < 1.1 || mult > 1000) {
+    throw new Error('Multiplier must be between 1.1x and 1,000x.');
+  }
+
+  const fmtFallbackTime = (ms) => {
+    try {
+      const d = new Date(ms);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    } catch (_) {
+      return '';
+    }
+  };
+  const cleanStartLabel = String(startLabel || fmtFallbackTime(sAt)).trim().slice(0, 16);
+  const cleanEndLabel = String(endLabel || fmtFallbackTime(eAt)).trim().slice(0, 16);
+  const cleanAuthor = String(author || 'MeDonut').trim().slice(0, 32) || 'MeDonut';
+
+  if (!db.adminSettings || typeof db.adminSettings !== 'object') {
+    db.adminSettings = {};
+  }
+  db.adminSettings.treasureHour = {
+    id: 'th_' + now + '_' + crypto.randomBytes(4).toString('hex'),
+    enabled: true,
+    startAt: sAt,
+    endAt: eAt,
+    startLabel: cleanStartLabel,
+    endLabel: cleanEndLabel,
+    multiplier: mult,
+    createdBy: cleanAuthor,
+    createdAt: now
+  };
+
+  const state = getTreasureHourState(now);
+  const multStr = Number.isInteger(mult) ? `${mult}x` : `${mult}x`;
+  const statusVerb = state.active ? 'IS LIVE NOW' : 'SCHEDULED';
+  const msgText = `🏴‍☠️ TREASURE HOUR ${statusVerb}! ${multStr} Pirate Shop Token chance (${cleanStartLabel} – ${cleanEndLabel})!`;
+
+  logDatabaseEvent('TREASURE_HOUR_SET', cleanAuthor, msgText, {
+    startAt: sAt,
+    endAt: eAt,
+    startLabel: cleanStartLabel,
+    endLabel: cleanEndLabel,
+    multiplier: mult
+  });
+
+  try {
+    createGlobalAnnouncementAdmin(cleanAuthor, msgText, {
+      type: 'treasure_hour',
+      title: `🏴‍☠️ TREASURE HOUR (${multStr} PIRATE TOKEN!)`,
+      skipChatMirror: true
+    });
+  } catch (_) {}
+
+  try {
+    addChatMessage({
+      type: 'system',
+      subtype: 'top1',
+      tagLabel: `🏴‍☠️ TREASURE HOUR • ${multStr}`,
+      leaderboardType: 'pirate',
+      username: 'Pirate Captain',
+      avatar: '🏴‍☠️',
+      text: `${msgText} Easy 1/${state.eventOdds.easy.toLocaleString('en-US')} • Med 1/${state.eventOdds.medium.toLocaleString('en-US')} • Hard 1/${state.eventOdds.hard.toLocaleString('en-US')} • Extreme 1/${state.eventOdds.extreme.toLocaleString('en-US')}!`
+    });
+  } catch (_) {}
+
+  saveDatabase(false, { urgent: true, skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
+  return state;
+}
+
+function clearTreasureHourAdmin(author) {
+  const cleanAuthor = String(author || 'MeDonut').trim().slice(0, 32) || 'MeDonut';
+  if (!db.adminSettings || typeof db.adminSettings !== 'object') {
+    db.adminSettings = {};
+  }
+  const hadEvent = Boolean(db.adminSettings.treasureHour && db.adminSettings.treasureHour.enabled);
+  db.adminSettings.treasureHour = null;
+  if (hadEvent) {
+    logDatabaseEvent('TREASURE_HOUR_CLEARED', cleanAuthor, `🏴‍☠️ ${cleanAuthor} ended Treasure Hour early.`);
+    try {
+      addChatMessage({
+        type: 'system',
+        subtype: 'top1',
+        tagLabel: '🏴‍☠️ TREASURE HOUR ENDED',
+        leaderboardType: 'pirate',
+        username: 'Pirate Captain',
+        avatar: '🏴‍☠️',
+        text: `🏴‍☠️ Treasure Hour has ended. Pirate Shop Token odds are back to base rates!`
+      });
+    } catch (_) {}
+    saveDatabase(false, { urgent: true, skipOverviewSync: true, keepLeaderboardCache: true, runsUnchanged: true });
+  }
+  return getTreasureHourState();
 }
 
 function hasActivePirateToken(user, now = Date.now()) {
@@ -433,10 +624,12 @@ function grantPirateShopToken(user, options = {}) {
 
   const pipeSuffix = options.pipeNumber ? ` on pipe #${options.pipeNumber}` : '';
   const diffSuffix = diffLabel ? ` in ${diffLabel}` : '';
+  const thMult = Number(options.treasureHourMultiplier) || 1;
+  const thSuffix = thMult > 1 ? ` during ${thMult}x Treasure Hour` : '';
   const oddsStr = oddsDenom.toLocaleString('en-US');
   const sourceTag = options.source === 'admin'
     ? ' (Admin Grant)'
-    : ` (1/${oddsStr}${diffSuffix} drop${pipeSuffix})`;
+    : ` (1/${oddsStr}${diffSuffix}${thSuffix} drop${pipeSuffix})`;
   logDatabaseEvent(
     'PIRATE_SHOP_TOKEN_WON',
     user.username,
@@ -446,7 +639,8 @@ function grantPirateShopToken(user, options = {}) {
       pirateTokenCount: user.pirateTokenCount,
       pipeNumber: options.pipeNumber || 0,
       difficulty: diffKey || null,
-      oddsDenom
+      oddsDenom,
+      treasureHourMultiplier: thMult
     }
   );
   if (!options.silentChat) {
@@ -458,7 +652,7 @@ function grantPirateShopToken(user, options = {}) {
         leaderboardType: 'pirate',
         username: 'Pirate Captain',
         avatar: '🏴‍☠️',
-        text: `🏴‍☠️ JACKPOT!! ${user.username} discovered the 1-in-${oddsStr} PIRATE SHOP TOKEN${diffSuffix}${pipeSuffix} and unlocked EVERY SKIN for 7 DAYS!`
+        text: `🏴‍☠️ JACKPOT!! ${user.username} discovered the 1-in-${oddsStr} PIRATE SHOP TOKEN${diffSuffix}${thSuffix}${pipeSuffix} and unlocked EVERY SKIN for 7 DAYS!`
       });
     } catch (_) {}
   }
@@ -468,6 +662,7 @@ function grantPirateShopToken(user, options = {}) {
     pipeNumber: options.pipeNumber || 0,
     difficulty: diffKey || null,
     oddsDenom,
+    treasureHourMultiplier: thMult,
     pirateTokenExpiresAt: user.pirateTokenExpiresAt,
     pirateTokenCount: user.pirateTokenCount
   };
@@ -480,19 +675,24 @@ function grantPirateShopToken(user, options = {}) {
  *   - Medium:  1 / 30,000
  *   - Hard:    1 / 25,000
  *   - Extreme: 1 / 20,000
+ * Multiplied automatically during an active Treasure Hour window.
  * Rolls independently once for every verified pipe passed in a completed run.
  */
 function rollPirateShopTokenForPipes(user, pipesPassed, options = {}) {
+  const now = typeof options.now === 'number' ? options.now : Date.now();
   const cleanPipes = Math.max(0, Math.min(5000, Math.floor(Number(pipesPassed) || 0)));
   const rawDiff = typeof options.difficulty === 'string' ? options.difficulty.trim().toLowerCase() : '';
   const diffKey = Object.prototype.hasOwnProperty.call(PIRATE_TOKEN_ODDS_BY_DIFFICULTY, rawDiff) ? rawDiff : '';
-  const oddsDenom = Math.max(1, Math.floor(Number(options.oddsDenom) || getPirateTokenOddsDenom(diffKey)));
+  const thState = getTreasureHourState(now);
+  const thMult = (thState && thState.active && thState.multiplier > 1) ? thState.multiplier : 1;
+  const oddsDenom = Math.max(1, Math.floor(Number(options.oddsDenom) || getPirateTokenOddsDenom(diffKey, now)));
   if (!user || cleanPipes <= 0) {
     return {
       won: false,
       pipeNumber: 0,
       difficulty: diffKey || null,
       oddsDenom,
+      treasureHourMultiplier: thMult,
       pirateTokenExpiresAt: Number(user && user.pirateTokenExpiresAt) || 0,
       pirateTokenCount: Number(user && user.pirateTokenCount) || 0
     };
@@ -502,7 +702,14 @@ function rollPirateShopTokenForPipes(user, pipesPassed, options = {}) {
     : (denom) => crypto.randomInt(denom);
   for (let i = 1; i <= cleanPipes; i++) {
     if (rollFn(oddsDenom) === 0) {
-      return grantPirateShopToken(user, { ...options, pipeNumber: i, difficulty: diffKey || options.difficulty, oddsDenom });
+      return grantPirateShopToken(user, {
+        ...options,
+        now,
+        pipeNumber: i,
+        difficulty: diffKey || options.difficulty,
+        oddsDenom,
+        treasureHourMultiplier: thMult
+      });
     }
   }
   return {
@@ -510,6 +717,7 @@ function rollPirateShopTokenForPipes(user, pipesPassed, options = {}) {
     pipeNumber: 0,
     difficulty: diffKey || null,
     oddsDenom,
+    treasureHourMultiplier: thMult,
     pirateTokenExpiresAt: Number(user.pirateTokenExpiresAt) || 0,
     pirateTokenCount: Number(user.pirateTokenCount) || 0
   };
@@ -5846,14 +6054,16 @@ function createGlobalAnnouncementAdmin(author, rawText, extra = {}) {
   if (db.globalAnnouncements.length > 40) {
     db.globalAnnouncements = db.globalAnnouncements.slice(-40);
   }
-  addChatMessage({
-    type: 'system',
-    subtype: ann.type === 'global' ? 'global_broadcast' : ann.type,
-    tagLabel: ann.type === 'global' ? '📢 GLOBAL ANNOUNCEMENT' : (ann.title || '🎁 GIVEAWAY'),
-    username: ann.author,
-    avatar: ann.type === 'global' ? '📢' : '🎁',
-    text: cleanText
-  });
+  if (!extra.skipChatMirror) {
+    addChatMessage({
+      type: 'system',
+      subtype: ann.type === 'global' ? 'global_broadcast' : ann.type,
+      tagLabel: ann.type === 'global' ? '📢 GLOBAL ANNOUNCEMENT' : (ann.title || '🎁 GIVEAWAY'),
+      username: ann.author,
+      avatar: ann.type === 'global' ? '📢' : '🎁',
+      text: cleanText
+    });
+  }
   logDatabaseEvent('GLOBAL_ANNOUNCEMENT', ann.author, `${ann.title}: ${cleanText}`, { id: ann.id, type: ann.type });
   saveDatabase(false, { skipOverviewSync: true, keepLeaderboardCache: true });
   return ann;
@@ -6580,7 +6790,11 @@ module.exports = {
   isSkinNaturallyUnlockedForUser,
   PIRATE_TOKEN_ODDS_BY_DIFFICULTY,
   PIRATE_TOKEN_ODDS_DENOM,
+  getBasePirateTokenOddsDenom,
   getPirateTokenOddsDenom,
+  getTreasureHourState,
+  setTreasureHourAdmin,
+  clearTreasureHourAdmin,
   PIRATE_TOKEN_DURATION_MS,
   hasActivePirateToken,
   reconcileExpiredPirateTokenSkins,

@@ -130,6 +130,9 @@
       <span class="chat-warning-text" id="chat-warning-text">Message blocked: Prohibited language detected.</span>
     </div>
 
+    <!-- Active / Scheduled Treasure Hour Pinned Banner inside Chat -->
+    <div class="chat-treasure-pin" id="chat-treasure-pin" style="display: none;"></div>
+
     <!-- Active Coin Giveaway Pinned Card inside Chat -->
     <div class="chat-giveaway-pin" id="chat-giveaway-pin" style="display: none;"></div>
 
@@ -141,10 +144,13 @@
     <!-- MeDonut Admin Controls Bar (Visible ONLY to MeDonut) -->
     <div class="chat-admin-bar" id="chat-admin-bar" style="display: none;">
       <button type="button" class="chat-admin-btn chat-admin-global-btn" id="btn-chat-global-mode" title="Send a top-of-screen Global Announcement to all players">
-        📢 Global Msg
+        📢 Global
       </button>
       <button type="button" class="chat-admin-btn chat-admin-giveaway-btn" id="btn-chat-giveaway-open" title="Host a live Coin Giveaway in chat">
-        🎁 Host Giveaway
+        🎁 Giveaway
+      </button>
+      <button type="button" class="chat-admin-btn chat-admin-treasure-btn" id="btn-chat-treasure-open" title="Schedule Treasure Hour with a Pirate Shop Token chance multiplier">
+        🏴‍☠️ Treasure Hour
       </button>
     </div>
 
@@ -194,6 +200,43 @@
       <div class="chat-admin-drawer-foot">
         <span class="chat-admin-char-count">Whole coins only (decimals removed)</span>
         <button type="button" class="chat-admin-submit-btn giveaway-submit" id="btn-giveaway-submit">🚀 Start Giveaway</button>
+      </div>
+    </div>
+
+    <!-- MeDonut Treasure Hour Scheduler Drawer -->
+    <div class="chat-admin-drawer" id="chat-treasure-drawer" style="display: none;">
+      <div class="chat-admin-drawer-head">
+        <span>🏴‍☠️ Treasure Hour — Pirate Token Boost</span>
+        <button type="button" class="chat-admin-drawer-close" id="btn-treasure-cancel" title="Close">✕</button>
+      </div>
+      <div class="chat-admin-drawer-hint">Pick a start time, end time, and Pirate Shop Token chance multiplier.</div>
+      <div class="giveaway-form-grid treasure-form-grid">
+        <label class="giveaway-field">
+          <span>🕐 From</span>
+          <input type="time" id="treasure-start-time" />
+        </label>
+        <label class="giveaway-field">
+          <span>🕑 To</span>
+          <input type="time" id="treasure-end-time" />
+        </label>
+        <label class="giveaway-field">
+          <span>✨ Multiplier (x)</span>
+          <input type="number" id="treasure-mult-input" min="1.1" max="1000" step="0.5" value="2" />
+        </label>
+      </div>
+      <div class="giveaway-presets-row treasure-presets-row">
+        <button type="button" class="treasure-preset-btn active" data-mult="2">2x</button>
+        <button type="button" class="treasure-preset-btn" data-mult="3">3x</button>
+        <button type="button" class="treasure-preset-btn" data-mult="5">5x</button>
+        <button type="button" class="treasure-preset-btn" data-mult="10">10x</button>
+        <button type="button" class="treasure-preset-btn" data-mult="25">25x</button>
+      </div>
+      <div class="giveaway-split-preview treasure-odds-preview" id="treasure-odds-preview">
+        2x Boost → Easy <strong>1/17,500</strong> • Med <strong>1/15,000</strong> • Hard <strong>1/12,500</strong> • Extreme <strong>1/10,000</strong>
+      </div>
+      <div class="chat-admin-drawer-foot">
+        <button type="button" class="chat-admin-submit-btn treasure-clear-btn" id="btn-treasure-clear" style="display: none;">🛑 End Early</button>
+        <button type="button" class="chat-admin-submit-btn treasure-submit" id="btn-treasure-submit">🏴‍☠️ Set Treasure Hour</button>
       </div>
     </div>
 
@@ -298,6 +341,22 @@
             </div>
           </div>
           <button type="button" class="lobby-new-game-btn" id="btn-suggest-new-game">🎮 Suggest a New Game Idea</button>
+        </div>
+        <div class="treasure-hour-lobby-banner" id="treasure-hour-lobby-banner" role="status" style="display:none;">
+          <div class="treasure-hour-banner-left">
+            <span class="treasure-hour-banner-icon" aria-hidden="true">🏴‍☠️</span>
+            <div class="treasure-hour-banner-copy">
+              <div class="treasure-hour-banner-title-row">
+                <strong id="treasure-hour-lobby-title">TREASURE HOUR LIVE!</strong>
+                <span class="treasure-hour-mult-pill" id="treasure-hour-lobby-mult">2x PIRATE TOKEN</span>
+              </div>
+              <span class="treasure-hour-banner-odds" id="treasure-hour-lobby-odds">Easy 1/17,500 • Med 1/15,000 • Hard 1/12,500 • Extreme 1/10,000</span>
+            </div>
+          </div>
+          <div class="treasure-hour-banner-right">
+            <span class="treasure-hour-window" id="treasure-hour-lobby-window">12:30 – 13:30</span>
+            <span class="treasure-hour-countdown" id="treasure-hour-lobby-timer">⏱️ Ends in 59m 59s</span>
+          </div>
         </div>
         <div class="pirate-pass-banner" id="pirate-pass-lobby-banner" style="display:none;">
           <div class="pirate-pass-banner-left">
